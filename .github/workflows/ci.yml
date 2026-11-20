@@ -1,0 +1,58 @@
+name: CI
+
+# Pruebas en todas las versiones de Python admitidas, más búsqueda de secretos
+# y análisis estático. Las acciones van fijadas por SHA, con su versión al
+# lado: una etiqueta se puede mover, un commit no. Dependabot las actualiza.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pruebas:
+    name: Pruebas (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Pruebas
+        run: python -W error::ResourceWarning -m unittest -v
+      - name: Arranca y responde
+        run: |
+          export CENTINELA_CONFIG_DIR="$RUNNER_TEMP/config" CENTINELA_DATA_DIR="$RUNNER_TEMP/datos"
+          python -m centinela servir &
+          for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8020/estado && break; sleep 1; done
+          curl -fsS -o /dev/null http://127.0.0.1:8020/
+          kill %1
+
+  seguridad:
+    name: Secretos y análisis estático
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: >
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0
+          git /repo --redact --no-banner --exit-code 1
+      - name: Semgrep (OWASP, Python, secretos)
+        run: >
+          docker run --rm -v "$PWD:/src" semgrep/semgrep:1.140.0
+          semgrep scan --error --metrics=off
+          --config p/owasp-top-ten --config p/python --config p/secrets --config p/github-actions

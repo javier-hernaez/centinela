@@ -1,0 +1,12 @@
+# Una página web: responde con 2xx/3xx y contiene un texto concreto.
+# Copia este fichero a ~/.config/centinela/apps/ y adáptalo.
+
+nombre = "Mi portfolio"
+grupo = "Webs"
+descripcion = "Web personal"
+
+[[comprobacion]]
+nombre = "web"
+tipo = "http"
+url = "https://ejemplo.com/"
+contiene = "<title>"

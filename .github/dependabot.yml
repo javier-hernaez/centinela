@@ -1,0 +1,8 @@
+# Las únicas dependencias son las acciones del CI. Se espera 7 días desde cada
+# publicación: una versión recién salida y comprometida suele retirarse antes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }

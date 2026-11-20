@@ -1,0 +1,29 @@
+# Una app desplegada con Docker Compose: su web local, su acceso público y
+# todos sus contenedores (los servicios nuevos se vigilan solos).
+
+nombre = "Mi app"
+grupo = "Aplicaciones"
+descripcion = "Qué hace la app, en una línea"
+
+[[comprobacion]]
+nombre = "web"
+tipo = "http"
+url = "http://127.0.0.1:8000/healthz"
+
+[[comprobacion]]
+nombre = "acceso público"
+tipo = "http"
+url = "https://app.ejemplo.com/healthz"
+
+[[comprobacion]]
+nombre = "contenedores"
+tipo = "docker"
+proyecto = "mi-app"           # nombre del proyecto de Compose (docker compose ls)
+# ignorar = ["migraciones"]   # servicios que pueden estar parados
+
+[[comprobacion]]
+nombre = "base de datos"
+tipo = "tcp"
+host = "127.0.0.1"
+puerto = 5432
+activa = false                # desactivada: no se comprueba ni cuenta en /estado

@@ -1,181 +1,144 @@
-import json
-import os
-import tempfile
-import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
-from pathlib import Path
 
-from centinela.comprobaciones import Resultado
+from centinela.almacen import Almacen
 from centinela.monitor import Monitor
-from centinela.servidor import crear_servidor, pagina
+from centinela.tipos import Resultado
 
-CONFIG = """
-[general]
-fallos_para_alerta = 2
+from .utilidades import ConInstancia
 
-[[app]]
+WEB = """
 nombre = "Web"
-  [[app.comprobacion]]
-  nombre = "salud"
-  tipo = "http"
-  url = "http://web/"
+[[comprobacion]]
+nombre = "salud"
+tipo = "http"
+url = "http://web/"
+"""
 
-[[app]]
+OTRA = """
 nombre = "Otra"
-activa = {activa_otra}
-  [[app.comprobacion]]
-  tipo = "tcp"
-  host = "otra"
-  puerto = 1
+activa = {activa}
+[[comprobacion]]
+tipo = "tcp"
+host = "otra"
+puerto = 1
 """
 
 
 class Falso:
-    """Sustituye a `ejecutar`: devuelve lo que diga `fallan`."""
+    """Sustituye a las comprobaciones reales: falla lo que diga `fallan`."""
 
     def __init__(self):
         self.fallan: set[str] = set()
         self.llamadas: list[str] = []
 
-    def __call__(self, c, tiempo_maximo, socket_docker):
-        self.llamadas.append(c.clave)
-        if c.clave in self.fallan:
+    def __call__(self, tipo, opciones, ctx):
+        objetivo = opciones.get("url") or opciones.get("host")
+        self.llamadas.append(objetivo)
+        if objetivo in self.fallan:
             return Resultado(False, "HTTP 500", 3)
         return Resultado(True, "HTTP 200", 3)
 
 
-class TestMonitor(unittest.TestCase):
+class TestMonitor(ConInstancia):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.ruta = Path(d.name) / "centinela.toml"
-        self.escribir(activa_otra="true")
+        super().setUp()
+        self.escribir_app("web", WEB)
+        self.escribir_app("otra", OTRA.format(activa="true"))
+        self.almacen = Almacen(self.rutas.base_de_datos)
+        self.addCleanup(self.almacen.cerrar)
         self.falso = Falso()
-        self.m = Monitor(self.ruta, ejecutar=self.falso)
-
-    def escribir(self, **valores):
-        texto = CONFIG.format(**valores) if valores else CONFIG
-        self.ruta.write_text(texto)
-        # El mtime del sistema de ficheros puede no cambiar si se escribe dos
-        # veces en el mismo instante: se fuerza para que la recarga lo vea.
-        t = time.time() + getattr(self, "_avance", 0)
-        self._avance = getattr(self, "_avance", 0) + 10
-        os.utime(self.ruta, (t, t))
+        self.m = Monitor(self.rutas, self.almacen, ejecutar=self.falso)
 
     def test_antes_de_la_primera_ronda_no_da_ok(self):
         e = self.m.instantanea()
         self.assertEqual(e["estado"], "fallo")
-        self.assertTrue(e["avisos"])
+        self.assertIn("el monitor no completa rondas de comprobación", e["avisos"])
 
-    def test_todo_bien(self):
+    def test_todo_bien_y_se_guarda_el_historial(self):
         self.m.ronda()
         e = self.m.instantanea()
-        self.assertEqual(e["estado"], "ok")
-        self.assertEqual(e["fallan"], [])
+        self.assertEqual((e["estado"], e["fallan"]), ("ok", []))
         self.assertEqual([a["estado"] for a in e["apps"]], ["ok", "ok"])
+        disp = self.almacen.disponibilidad(["web/salud", "web", "*"], 0)
+        self.assertEqual(disp, {"web/salud": 1.0, "web": 1.0, "*": 1.0})
 
-    def test_un_fallo_aislado_no_alerta_y_dos_seguidos_si(self):
-        self.falso.fallan = {"Web/salud"}
+    def test_un_fallo_aislado_no_alerta_y_dos_seguidos_abren_incidente(self):
+        self.falso.fallan = {"http://web/"}
+        self.m.ronda()
+        self.assertEqual(self.m.instantanea()["estado"], "ok")
+        self.assertEqual(self.almacen.incidentes_abiertos(), {})
+
         self.m.ronda()
         e = self.m.instantanea()
-        self.assertEqual(e["estado"], "ok")
-        self.assertEqual(e["apps"][0]["comprobaciones"][0]["fallos_seguidos"], 1)
-
-        self.m.ronda()
-        e = self.m.instantanea()
-        self.assertEqual(e["estado"], "fallo")
-        self.assertEqual(e["fallan"], ["Web/salud"])
-        self.assertEqual(e["apps"][0]["estado"], "fallo")
+        self.assertEqual((e["estado"], e["fallan"]), ("fallo", ["Web/salud"]))
+        self.assertEqual(list(self.almacen.incidentes_abiertos()), ["web/salud"])
 
         self.falso.fallan = set()
         self.m.ronda()
         self.assertEqual(self.m.instantanea()["estado"], "ok")
+        [inc] = self.almacen.incidentes(["web/salud"])
+        self.assertIsNotNone(inc.fin)
 
-    def test_desactivar_una_app_en_caliente(self):
-        self.falso.fallan = {"Otra/tcp"}
+    def test_el_incidente_sobrevive_a_un_reinicio(self):
+        self.falso.fallan = {"http://web/"}
+        self.m.ronda()
+        self.m.ronda()
+        inicio = self.almacen.incidentes_abiertos()["web/salud"].inicio
+
+        nuevo = Monitor(self.rutas, self.almacen, ejecutar=self.falso)
+        nuevo.ronda()  # sigue fallando: no se abre otro incidente
+        self.assertEqual(nuevo.instantanea()["fallan"], ["Web/salud"])
+        self.assertEqual(len(self.almacen.incidentes(["web/salud"])), 1)
+        self.assertEqual(self.almacen.incidentes_abiertos()["web/salud"].inicio, inicio)
+
+    def test_desactivar_en_caliente_cierra_su_incidente(self):
+        self.falso.fallan = {"otra"}
         self.m.ronda()
         self.m.ronda()
         self.assertEqual(self.m.instantanea()["fallan"], ["Otra/tcp"])
 
-        self.escribir(activa_otra="false")
-        self.m.recargar_si_cambia()
+        self.escribir_app("otra", OTRA.format(activa="false"))
+        self.m.recargar()
         self.falso.llamadas.clear()
         self.m.ronda()
         e = self.m.instantanea()
         self.assertEqual(e["estado"], "ok")
-        self.assertEqual(e["apps"][1]["estado"], "desactivada")
-        self.assertNotIn("Otra/tcp", self.falso.llamadas)
+        self.assertEqual({a["nombre"]: a["estado"] for a in e["apps"]}["Otra"], "desactivada")
+        self.assertNotIn("otra", self.falso.llamadas)
+        self.assertEqual(self.almacen.incidentes_abiertos(), {})
 
-    def test_config_rota_mantiene_la_anterior(self):
-        self.ruta.write_text("esto no es toml [")
-        os.utime(self.ruta, (time.time() + 100, time.time() + 100))
-        self.m.recargar_si_cambia()
+    def test_app_rota_sigue_vigilada_con_su_version_anterior(self):
+        self.escribir_app("web", "esto no es toml [")
+        self.m.recargar()
         self.m.ronda()
         e = self.m.instantanea()
-        self.assertEqual(e["estado"], "ok")
-        self.assertEqual(len(e["apps"]), 2)
-        self.assertIn("configuración no aplicada", e["avisos"][0])
+        self.assertEqual([a["nombre"] for a in e["apps"]], ["Otra", "Web"])
+        self.assertIn("http://web/", self.falso.llamadas)
+        self.assertTrue(any("web.toml" in a for a in e["avisos"]))
+
+    def test_general_roto_mantiene_los_ajustes_anteriores(self):
+        self.rutas.general.write_text("[general]\nintervalo = 1\n")
+        self.m.recargar(forzar=True)
+        self.assertEqual(self.m.config.general.intervalo, 30)
+        self.assertIn("centinela.toml no aplicado", self.m.avisos()[0])
 
     def test_rondas_caducadas_dan_fallo(self):
         self.m.ronda()
         self.m.ultima_ronda -= 3600
         self.assertEqual(self.m.instantanea()["estado"], "fallo")
 
-
-class TestServidor(unittest.TestCase):
-    def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        ruta = Path(d.name) / "centinela.toml"
-        ruta.write_text(CONFIG.format(activa_otra="true"))
-        self.falso = Falso()
-        self.m = Monitor(ruta, ejecutar=self.falso)
-        self.srv = crear_servidor(self.m, "127.0.0.1", 0)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        self.addCleanup(self.srv.server_close)
-        self.addCleanup(self.srv.shutdown)
-        self.base = f"http://127.0.0.1:{self.srv.server_port}"
-
-    def pedir(self, ruta, metodo="GET"):
-        peticion = urllib.request.Request(self.base + ruta, method=metodo)
-        try:
-            with urllib.request.urlopen(peticion, timeout=5) as r:
-                return r.status, r.read(), r.headers
-        except urllib.error.HTTPError as e:
-            with e:
-                return e.code, e.read(), e.headers
-
-    def test_estado_ok_y_fallo(self):
-        self.m.ronda()
-        codigo, cuerpo, cabeceras = self.pedir("/estado")
-        self.assertEqual(codigo, 200)
-        self.assertEqual(json.loads(cuerpo)["estado"], "ok")
-        self.assertEqual(cabeceras["Cache-Control"], "no-store")
-
-        self.falso.fallan = {"Web/salud"}
-        self.m.ronda()
-        self.m.ronda()
-        codigo, cuerpo, _ = self.pedir("/estado")
-        self.assertEqual(codigo, 503)
-        self.assertEqual(json.loads(cuerpo)["fallan"], ["Web/salud"])
-
-    def test_head_pagina_y_404(self):
-        self.m.ronda()
-        codigo, cuerpo, _ = self.pedir("/estado", "HEAD")
-        self.assertEqual((codigo, cuerpo), (200, b""))
-        codigo, cuerpo, _ = self.pedir("/")
-        self.assertEqual(codigo, 200)
-        self.assertIn(b"Todo en marcha", cuerpo)
-        self.assertEqual(self.pedir("/otra")[0], 404)
-
-    def test_la_pagina_escapa_los_nombres(self):
-        html = pagina({"estado": "ok", "ultima_ronda": None, "avisos": [],
-                       "apps": [{"nombre": "<script>", "estado": "ok", "comprobaciones": []}]})
-        self.assertNotIn("<script>", html)
-        self.assertIn("&lt;script&gt;", html)
+    def test_bucle_se_detiene(self):
+        import threading
+        parar = threading.Event()
+        hilo = threading.Thread(target=self.m.bucle, args=(parar,))
+        hilo.start()
+        time.sleep(0.2)
+        parar.set()
+        self.m.despertar()
+        hilo.join(timeout=5)
+        self.assertFalse(hilo.is_alive())
+        self.assertIsNotNone(self.m.ultima_ronda)
 
 
 if __name__ == "__main__":

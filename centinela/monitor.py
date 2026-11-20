@@ -1,4 +1,4 @@
-"""Bucle de comprobaciones y estado agregado."""
+"""Bucle de comprobaciones, estado actual e incidentes."""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
 
-from . import comprobaciones
-from .comprobaciones import Resultado
-from .config import Comprobacion, Config, ErrorConfig, cargar
+from . import tipos
+from .almacen import GLOBAL, Almacen
+from .config import Comprobacion, Config, ErrorConfig, Rutas, cargar
+from .tipos import Contexto, Resultado
 
 log = logging.getLogger("centinela")
 
@@ -24,155 +24,245 @@ class Seguimiento:
     resultado: Resultado
     fallos_seguidos: int = 0
     en_fallo: bool = False
-    desde: float = field(default_factory=time.time)  # último cambio ok ↔ fallo
+    desde: float = 0.0          # último cambio entre «ok» y «fallo»
+    primer_fallo: float = 0.0   # inicio de la racha de fallos actual
+    comprobado: float = 0.0
 
 
 class Monitor:
-    def __init__(self, ruta_config: Path, ejecutar=comprobaciones.ejecutar):
-        self.ruta_config = Path(ruta_config)
+    def __init__(self, rutas: Rutas, almacen: Almacen, ejecutar=tipos.ejecutar):
+        self.rutas = rutas
+        self.almacen = almacen
         self._ejecutar = ejecutar
-        self._lock = threading.Lock()
-        self._seguimiento: dict[str, Seguimiento] = {}
-        self._mtime = self._leer_mtime()
-        self.config: Config = cargar(self.ruta_config)  # si falla al arrancar, que falle
-        self.aviso_config: str | None = None
+        self._cerrojo = threading.Lock()
+        self._despertar = threading.Event()
+        self._firma = self._firma_config()
+        self.config: Config = cargar(rutas)  # si el general está mal al arrancar, que falle
+        self.aviso_general: str | None = None
         self.ultima_ronda: float | None = None
+        self._ultima_purga = 0.0
+        self._seguimiento: dict[str, Seguimiento] = {}
+        self._recuperar_incidentes()
+        self._avisar_errores(self.config)
 
-    # --- configuración ---------------------------------------------------
+    # --- configuración -----------------------------------------------------
 
-    def _leer_mtime(self) -> float | None:
-        try:
-            return self.ruta_config.stat().st_mtime
-        except FileNotFoundError:
-            return None
+    def _firma_config(self) -> tuple:
+        ficheros = [self.rutas.general, *sorted(self.rutas.apps.glob("*.toml"))]
+        firma = []
+        for f in ficheros:
+            try:
+                st = f.stat()
+                firma.append((f.name, st.st_mtime_ns, st.st_size))
+            except FileNotFoundError:
+                pass
+        return tuple(firma)
 
-    def recargar_si_cambia(self) -> None:
-        mtime = self._leer_mtime()
-        if mtime == self._mtime:
+    def recargar(self, forzar: bool = False) -> None:
+        firma = self._firma_config()
+        if firma == self._firma and not forzar:
             return
-        self._mtime = mtime
+        self._firma = firma
+        anterior = self.config
         try:
-            nueva = cargar(self.ruta_config)
+            nueva = cargar(self.rutas)
+            self.aviso_general = None
         except ErrorConfig as e:
-            # Se sigue vigilando con la configuración anterior: una errata al
-            # editar el fichero no debe dejar todo sin vigilancia.
-            self.aviso_config = f"configuración no aplicada: {e}"
-            log.error("%s", self.aviso_config)
+            # Una errata en centinela.toml no deja nada sin vigilar: se
+            # siguen usando los ajustes anteriores.
+            self.aviso_general = f"centinela.toml no aplicado: {e}"
+            log.error("%s", self.aviso_general)
             return
-        if (nueva.host, nueva.puerto) != (self.config.host, self.config.puerto):
+        # Si el fichero de una app tiene errores, se sigue vigilando con su
+        # versión anterior en lugar de dejar de vigilarla sin avisar.
+        conservadas = [a for a in anterior.apps
+                       if f"{a.id}.toml" in nueva.errores and nueva.app(a.id) is None]
+        if conservadas:
+            apps = tuple(sorted((*nueva.apps, *conservadas), key=lambda a: a.nombre.lower()))
+            nueva = replace(nueva, apps=apps)
+        g_ant, g_nue = anterior.general, nueva.general
+        if (g_ant.host, g_ant.puerto) != (g_nue.host, g_nue.puerto):
             log.warning("«escuchar» ha cambiado: se aplicará al reiniciar el servicio")
         self.config = nueva
-        self.aviso_config = None
-        log.info("configuración recargada: %d comprobaciones activas",
-                 len(nueva.comprobaciones_activas()))
+        self._avisar_errores(nueva)
+        log.info("configuración recargada: %d apps, %d comprobaciones vigiladas",
+                 len(nueva.apps), len(nueva.vigiladas()))
 
-    # --- rondas ----------------------------------------------------------
+    @staticmethod
+    def _avisar_errores(config: Config) -> None:
+        for fichero, motivo in config.errores.items():
+            log.error("apps/%s no aplicado: %s", fichero, motivo)
+
+    def avisos(self) -> list[str]:
+        avisos = [f"apps/{f} no aplicado: {m}" for f, m in self.config.errores.items()]
+        if self.aviso_general:
+            avisos.insert(0, self.aviso_general)
+        return avisos
+
+    def despertar(self) -> None:
+        """Adelanta la siguiente ronda (p. ej. tras añadir una app desde la web)."""
+        self._despertar.set()
+
+    # --- incidentes --------------------------------------------------------
+
+    def _recuperar_incidentes(self) -> None:
+        # Un reinicio del servicio no debe cerrar y reabrir los incidentes en
+        # curso: se retoman como estaban.
+        umbral = self.config.general.fallos_para_alerta
+        for clave, inc in self.almacen.incidentes_abiertos().items():
+            self._seguimiento[clave] = Seguimiento(
+                Resultado(False, inc.detalle), fallos_seguidos=umbral, en_fallo=True,
+                desde=inc.inicio, primer_fallo=inc.inicio)
+
+    # --- rondas ------------------------------------------------------------
 
     def ronda(self) -> None:
         config = self.config
-        activas = config.comprobaciones_activas()
+        g = config.general
+        vigiladas = config.vigiladas()
+        ctx = Contexto(g.tiempo_maximo, g.docker)
         resultados: dict[str, Resultado] = {}
-        if activas:
-            with ThreadPoolExecutor(max_workers=min(16, len(activas))) as pool:
-                futuros = {
-                    c.clave: pool.submit(self._ejecutar, c, config.tiempo_maximo, config.docker)
-                    for c in activas
-                }
+        if vigiladas:
+            with ThreadPoolExecutor(max_workers=min(16, len(vigiladas))) as pool:
+                futuros = {c.clave: pool.submit(self._ejecutar, c.tipo, c.opciones, ctx)
+                           for c in vigiladas}
                 resultados = {clave: f.result() for clave, f in futuros.items()}
 
         ahora = time.time()
-        with self._lock:
-            # Lo que ya no está activo deja de tener historial: al reactivarlo
-            # empieza de cero.
-            self._seguimiento = {
-                k: v for k, v in self._seguimiento.items() if k in resultados
-            }
-            for c in activas:
-                self._actualizar(c, resultados[c.clave], config.fallos_para_alerta, ahora)
+        ts = int(ahora)
+        filas: list[tuple[str, bool, int | None, str]] = []
+        for c in vigiladas:
+            r = resultados[c.clave]
+            ms = r.ms if r.ok and tipos.TIPOS[c.tipo].mide_latencia else None
+            filas.append((c.clave, r.ok, ms, r.detalle))
+        for app in config.apps:
+            if app.vigiladas:
+                filas.append((app.id, all(resultados[c.clave].ok for c in app.vigiladas), None, ""))
+        if vigiladas:
+            filas.append((GLOBAL, all(r.ok for r in resultados.values()), None, ""))
+        self.almacen.registrar(ts, filas)
+
+        with self._cerrojo:
+            for c in vigiladas:
+                self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora)
+            # Lo que ya no se vigila (borrado o desactivado) cierra su incidente
+            # y pierde el seguimiento: al reactivarlo empieza de cero.
+            for clave in set(self._seguimiento) - set(resultados):
+                if self._seguimiento.pop(clave).en_fallo:
+                    self.almacen.cerrar_incidente(clave, ts)
             self.ultima_ronda = ahora
+
+        if ahora - self._ultima_purga > 3600:
+            self.almacen.purgar(ts)
+            self._ultima_purga = ahora
 
     def _actualizar(self, c: Comprobacion, r: Resultado, umbral: int, ahora: float) -> None:
         s = self._seguimiento.get(c.clave)
         if s is None:
-            s = self._seguimiento[c.clave] = Seguimiento(r, desde=ahora)
+            # Tras un reinicio, «funciona desde» sigue contando desde el último
+            # incidente (o desde que se empezó a vigilar), no desde el arranque.
+            desde = self.almacen.funciona_desde(c.clave) if r.ok else None
+            s = self._seguimiento[c.clave] = Seguimiento(r, desde=desde or ahora)
         s.resultado = r
-        s.fallos_seguidos = 0 if r.ok else s.fallos_seguidos + 1
+        s.comprobado = ahora
+        if r.ok:
+            s.fallos_seguidos = 0
+        else:
+            if s.fallos_seguidos == 0:
+                s.primer_fallo = ahora
+            s.fallos_seguidos += 1
         en_fallo = s.fallos_seguidos >= umbral
-        if en_fallo != s.en_fallo:
-            s.en_fallo = en_fallo
-            s.desde = ahora
-            if en_fallo:
-                log.warning("%s: FALLO (%s)", c.clave, r.detalle)
-            else:
-                log.info("%s: recuperada (%s)", c.clave, r.detalle)
+        if en_fallo == s.en_fallo:
+            return
+        s.en_fallo = en_fallo
+        s.desde = s.primer_fallo if en_fallo else ahora
+        if en_fallo:
+            log.warning("%s: FALLO (%s)", c.etiqueta, r.detalle)
+            self.almacen.abrir_incidente(c.clave, int(s.primer_fallo), r.detalle)
+        else:
+            log.info("%s: recuperada (%s)", c.etiqueta, r.detalle)
+            self.almacen.cerrar_incidente(c.clave, int(ahora))
 
     def bucle(self, parar: threading.Event) -> None:
         while not parar.is_set():
             inicio = time.monotonic()
             try:
-                self.recargar_si_cambia()
+                self.recargar()
                 self.ronda()
             except Exception:
                 log.exception("error inesperado en la ronda de comprobaciones")
-            espera = self.config.intervalo - (time.monotonic() - inicio)
-            parar.wait(max(1.0, espera))
+            espera = self.config.general.intervalo - (time.monotonic() - inicio)
+            self._despertar.wait(max(1.0, espera))
+            self._despertar.clear()
 
-    # --- estado ----------------------------------------------------------
+    # --- estado ------------------------------------------------------------
+
+    def seguimiento(self, clave: str) -> Seguimiento | None:
+        with self._cerrojo:
+            return self._seguimiento.get(clave)
+
+    def caducado(self) -> bool:
+        """El bucle no completa rondas: los resultados guardados ya no valen."""
+        intervalo = self.config.general.intervalo
+        return self.ultima_ronda is None or time.time() - self.ultima_ronda > max(3 * intervalo, 90)
+
+    def estado_comprobacion(self, c: Comprobacion, app_activa: bool = True) -> str:
+        if not app_activa or not c.activa:
+            return "desactivada"
+        s = self.seguimiento(c.clave)
+        if s is None or not s.comprobado:
+            return "pendiente"
+        return "fallo" if s.en_fallo else "ok"
+
+    def estado_app(self, app) -> str:
+        if not app.activa:
+            return "desactivada"
+        estados = {self.estado_comprobacion(c) for c in app.vigiladas}
+        if not estados:
+            return "vacia"
+        if "fallo" in estados:
+            return "fallo"
+        return "pendiente" if "pendiente" in estados else "ok"
 
     def instantanea(self) -> dict:
-        """Estado listo para publicar. `estado` es «ok» o «fallo»."""
+        """Estado listo para publicar en /estado. `estado` es «ok» o «fallo»."""
         config = self.config
-        ahora = time.time()
-        with self._lock:
-            seguimiento = dict(self._seguimiento)
-            ultima = self.ultima_ronda
-
-        apps = []
-        fallan = []
+        apps, fallan = [], []
         for app in config.apps:
-            if not app.activa:
-                apps.append({"nombre": app.nombre, "estado": "desactivada", "comprobaciones": []})
-                continue
             lista = []
             for c in app.comprobaciones:
-                s = seguimiento.get(c.clave)
-                if s is None:
-                    lista.append({"nombre": c.nombre, "tipo": c.tipo, "estado": "pendiente"})
+                estado = self.estado_comprobacion(c, app.activa)
+                s = self.seguimiento(c.clave)
+                if estado in ("desactivada", "pendiente") or s is None:
+                    if app.activa:
+                        lista.append({"nombre": c.nombre, "tipo": c.tipo, "estado": estado})
                     continue
-                if s.en_fallo:
-                    fallan.append(c.clave)
+                if estado == "fallo":
+                    fallan.append(c.etiqueta)
                 lista.append({
                     "nombre": c.nombre,
                     "tipo": c.tipo,
-                    "estado": "fallo" if s.en_fallo else "ok",
+                    "estado": estado,
                     "detalle": s.resultado.detalle,
                     "ms": s.resultado.ms,
                     "fallos_seguidos": s.fallos_seguidos,
-                    "desde": _iso(s.desde),
+                    "desde": iso(s.desde),
                 })
-            lista += [{"nombre": n, "estado": "desactivada"} for n in app.desactivadas]
-            estados = {x["estado"] for x in lista}
-            estado_app = "fallo" if "fallo" in estados else (
-                "pendiente" if "pendiente" in estados else "ok")
-            apps.append({"nombre": app.nombre, "estado": estado_app, "comprobaciones": lista})
+            apps.append({"id": app.id, "nombre": app.nombre, "grupo": app.grupo,
+                         "estado": self.estado_app(app), "comprobaciones": lista})
 
-        avisos = []
-        if self.aviso_config:
-            avisos.append(self.aviso_config)
-        # Si el bucle se ha quedado colgado, los resultados guardados ya no
-        # dicen nada: mejor avisar fuera que dar un «ok» antiguo.
-        caducado = ultima is None or ahora - ultima > max(3 * config.intervalo, 90)
+        avisos = self.avisos()
+        caducado = self.caducado()
         if caducado:
             avisos.append("el monitor no completa rondas de comprobación")
-
         return {
             "estado": "fallo" if fallan or caducado else "ok",
             "fallan": fallan,
-            "ultima_ronda": _iso(ultima) if ultima else None,
+            "ultima_ronda": iso(self.ultima_ronda) if self.ultima_ronda else None,
             "avisos": avisos,
             "apps": apps,
         }
 
 
-def _iso(t: float) -> str:
+def iso(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).astimezone().isoformat(timespec="seconds")

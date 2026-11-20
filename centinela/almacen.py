@@ -1,0 +1,239 @@
+"""Historial de resultados en SQLite.
+
+- `muestras`: cada resultado individual. Se guardan 7 días, para las
+  gráficas finas y la lista de fallos recientes.
+- `horas`: agregados por hora (total, correctos, latencia). Se guardan algo
+  más de un año, para la disponibilidad a 30/90 días.
+- `incidentes`: periodos en los que algo se ha dado por caído.
+
+Las claves son las de las comprobaciones (`app/comprobación`); además, cada
+ronda guarda una fila por app (`app`, correcta si lo están todas sus
+comprobaciones) y otra global (`*`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+RETENCION_MUESTRAS = 7 * 86400
+RETENCION_HORAS = 400 * 86400
+GLOBAL = "*"
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS muestras (
+    clave   TEXT    NOT NULL,
+    ts      INTEGER NOT NULL,
+    ok      INTEGER NOT NULL,
+    ms      INTEGER,
+    detalle TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS muestras_clave_ts ON muestras (clave, ts);
+
+CREATE TABLE IF NOT EXISTS horas (
+    clave   TEXT    NOT NULL,
+    hora    INTEGER NOT NULL,
+    total   INTEGER NOT NULL,
+    ok      INTEGER NOT NULL,
+    ms_suma INTEGER NOT NULL DEFAULT 0,
+    ms_n    INTEGER NOT NULL DEFAULT 0,
+    ms_max  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (clave, hora)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS incidentes (
+    id      INTEGER PRIMARY KEY,
+    clave   TEXT    NOT NULL,
+    inicio  INTEGER NOT NULL,
+    fin     INTEGER,
+    detalle TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS incidentes_clave_inicio ON incidentes (clave, inicio);
+"""
+
+
+@dataclass(frozen=True)
+class Incidente:
+    id: int
+    clave: str
+    inicio: int
+    fin: int | None
+    detalle: str
+
+    @property
+    def duracion(self) -> int:
+        return (self.fin or int(time.time())) - self.inicio
+
+
+class Almacen:
+    def __init__(self, ruta: Path | str):
+        self._db = sqlite3.connect(str(ruta), check_same_thread=False, isolation_level=None)
+        self._cerrojo = threading.Lock()
+        with self._cerrojo:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.executescript(ESQUEMA)
+
+    def cerrar(self) -> None:
+        with self._cerrojo:
+            self._db.close()
+
+    def _consulta(self, sql: str, parametros=()) -> list[tuple]:
+        with self._cerrojo:
+            return self._db.execute(sql, parametros).fetchall()
+
+    # --- escritura ---------------------------------------------------------
+
+    def registrar(self, ts: int, filas: list[tuple[str, bool, int | None, str]]) -> None:
+        """Guarda una ronda: (clave, ok, ms o None, detalle) por fila."""
+        hora = ts - ts % 3600
+        with self._cerrojo:
+            self._db.execute("BEGIN")
+            try:
+                self._db.executemany(
+                    "INSERT INTO muestras (clave, ts, ok, ms, detalle) VALUES (?, ?, ?, ?, ?)",
+                    [(c, ts, int(ok), ms, d) for c, ok, ms, d in filas])
+                self._db.executemany(
+                    """INSERT INTO horas (clave, hora, total, ok, ms_suma, ms_n, ms_max)
+                       VALUES (?, ?, 1, ?, ?, ?, ?)
+                       ON CONFLICT (clave, hora) DO UPDATE SET
+                         total = total + 1, ok = ok + excluded.ok,
+                         ms_suma = ms_suma + excluded.ms_suma, ms_n = ms_n + excluded.ms_n,
+                         ms_max = max(ms_max, excluded.ms_max)""",
+                    [(c, hora, int(ok), ms or 0, int(ms is not None), ms or 0)
+                     for c, ok, ms, _ in filas])
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def abrir_incidente(self, clave: str, inicio: int, detalle: str) -> None:
+        with self._cerrojo:
+            self._db.execute(
+                "INSERT INTO incidentes (clave, inicio, detalle) VALUES (?, ?, ?)",
+                (clave, inicio, detalle))
+
+    def cerrar_incidente(self, clave: str, fin: int) -> None:
+        with self._cerrojo:
+            self._db.execute(
+                "UPDATE incidentes SET fin = ? WHERE clave = ? AND fin IS NULL", (fin, clave))
+
+    def incidentes_abiertos(self) -> dict[str, Incidente]:
+        filas = self._consulta(
+            "SELECT id, clave, inicio, fin, detalle FROM incidentes WHERE fin IS NULL")
+        return {f[1]: Incidente(*f) for f in filas}
+
+    def purgar(self, ahora: int) -> None:
+        with self._cerrojo:
+            self._db.execute("DELETE FROM muestras WHERE ts < ?", (ahora - RETENCION_MUESTRAS,))
+            self._db.execute("DELETE FROM horas WHERE hora < ?", (ahora - RETENCION_HORAS,))
+            self._db.execute("DELETE FROM incidentes WHERE fin < ?", (ahora - RETENCION_HORAS,))
+
+    # --- lectura -----------------------------------------------------------
+
+    def disponibilidad(self, claves: list[str], desde: int) -> dict[str, float | None]:
+        """Fracción de comprobaciones correctas desde `desde` (None si no hay datos)."""
+        if not claves:
+            return {}
+        marcas = ",".join("?" * len(claves))
+        filas = self._consulta(
+            f"SELECT clave, SUM(ok), SUM(total) FROM horas "  # nosemgrep: solo marcadores «?»
+            f"WHERE clave IN ({marcas}) AND hora >= ? GROUP BY clave",
+            (*claves, desde - desde % 3600))
+        resultado: dict[str, float | None] = {c: None for c in claves}
+        for clave, ok, total in filas:
+            resultado[clave] = ok / total if total else None
+        return resultado
+
+    def por_dias(self, claves: list[str], dias: int, hoy: date | None = None
+                 ) -> dict[str, list[tuple[date, float | None]]]:
+        """Disponibilidad diaria (en hora local) de los últimos `dias` días."""
+        hoy = hoy or date.today()
+        primero = hoy - timedelta(days=dias - 1)
+        desde = int(datetime.combine(primero, datetime.min.time()).timestamp())
+        acumulado: dict[str, dict[date, list[int]]] = {c: {} for c in claves}
+        if claves:
+            marcas = ",".join("?" * len(claves))
+            filas = self._consulta(
+                f"SELECT clave, hora, ok, total FROM horas "  # nosemgrep: solo marcadores «?»
+                f"WHERE clave IN ({marcas}) AND hora >= ?", (*claves, desde))
+            for clave, hora, ok, total in filas:
+                dia = datetime.fromtimestamp(hora).date()
+                par = acumulado[clave].setdefault(dia, [0, 0])
+                par[0] += ok
+                par[1] += total
+        resultado = {}
+        for clave in claves:
+            serie = []
+            for i in range(dias):
+                dia = primero + timedelta(days=i)
+                ok, total = acumulado[clave].get(dia, (0, 0))
+                serie.append((dia, ok / total if total else None))
+            resultado[clave] = serie
+        return resultado
+
+    def latencias(self, clave: str, desde: int, puntos: int = 96
+                  ) -> list[tuple[int, float | None]]:
+        """Latencia media en `puntos` tramos iguales desde `desde` hasta ahora."""
+        ahora = int(time.time())
+        paso = max(60, (ahora - desde) // puntos)
+        if ahora - desde <= RETENCION_MUESTRAS:
+            filas = self._consulta(
+                "SELECT (ts - ?) / ?, AVG(ms) FROM muestras "
+                "WHERE clave = ? AND ts >= ? AND ms IS NOT NULL GROUP BY 1",
+                (desde, paso, clave, desde))
+        else:
+            filas = self._consulta(
+                "SELECT (hora - ?) / ?, SUM(ms_suma) * 1.0 / SUM(ms_n) FROM horas "
+                "WHERE clave = ? AND hora >= ? AND ms_n > 0 GROUP BY 1",
+                (desde, paso, clave, desde))
+        valores = {int(i): v for i, v in filas}
+        return [(desde + i * paso, valores.get(i)) for i in range(puntos)]
+
+    def resumen_latencia(self, clave: str, desde: int) -> dict[str, int] | None:
+        """Media, mediana, p95 y máximo de la latencia (solo dentro de la retención fina)."""
+        valores = sorted(v for (v,) in self._consulta(
+            "SELECT ms FROM muestras WHERE clave = ? AND ts >= ? AND ms IS NOT NULL",
+            (clave, desde)))
+        if not valores:
+            return None
+        n = len(valores)
+        return {
+            "media": round(sum(valores) / n),
+            "p50": valores[n // 2],
+            "p95": valores[min(n - 1, int(n * 0.95))],
+            "max": valores[-1],
+        }
+
+    def incidentes(self, claves: list[str] | None = None, limite: int = 20) -> list[Incidente]:
+        if claves is None:
+            filas = self._consulta(
+                "SELECT id, clave, inicio, fin, detalle FROM incidentes "
+                "ORDER BY inicio DESC LIMIT ?", (limite,))
+        elif not claves:
+            return []
+        else:
+            marcas = ",".join("?" * len(claves))
+            filas = self._consulta(
+                f"SELECT id, clave, inicio, fin, detalle FROM incidentes "  # nosemgrep: solo «?»
+                f"WHERE clave IN ({marcas}) ORDER BY inicio DESC LIMIT ?", (*claves, limite))
+        return [Incidente(*f) for f in filas]
+
+    def fallos_recientes(self, clave: str, limite: int = 10) -> list[tuple[int, str]]:
+        return self._consulta(
+            "SELECT ts, detalle FROM muestras WHERE clave = ? AND ok = 0 "
+            "ORDER BY ts DESC LIMIT ?", (clave, limite))
+
+    def funciona_desde(self, clave: str) -> int | None:
+        """Fin del último incidente o, si no hubo ninguno, primer registro guardado."""
+        (fin,), = self._consulta("SELECT MAX(fin) FROM incidentes WHERE clave = ?", (clave,))
+        if fin is not None:
+            return fin
+        (primero,), = self._consulta("SELECT MIN(ts) FROM muestras WHERE clave = ?", (clave,))
+        (primera_hora,), = self._consulta("SELECT MIN(hora) FROM horas WHERE clave = ?", (clave,))
+        candidatos = [x for x in (primero, primera_hora) if x is not None]
+        return min(candidatos) if candidatos else None

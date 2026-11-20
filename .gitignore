@@ -1,3 +1,2 @@
-# Configuración propia de cada máquina (URLs y nombres reales)
-/centinela.toml
 __pycache__/
+*.pyc

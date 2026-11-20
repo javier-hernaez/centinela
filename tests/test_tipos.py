@@ -1,0 +1,164 @@
+import os
+import socket
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from centinela.tipos import TIPOS, Campo, Contexto, ErrorValidacion, ejecutar
+from centinela.tipos.docker import evaluar_contenedor
+
+from .utilidades import DockerFalso, ServidorDePrueba, contenedor, puerto_cerrado
+
+CTX = Contexto(tiempo_maximo=2, socket_docker="/no/existe.sock")
+
+
+class TestHttp(unittest.TestCase):
+    def setUp(self):
+        self.s = ServidorDePrueba()
+        self.addCleanup(self.s.cerrar)
+
+    def test_ok_con_datos(self):
+        r = ejecutar("http", {"url": self.s.url}, CTX)
+        self.assertEqual((r.ok, r.detalle), (True, "HTTP 200"))
+        self.assertEqual(r.datos["Código"], "200")
+        self.assertIn("Servidor", r.datos)
+        self.assertGreaterEqual(r.ms, 0)
+
+    def test_error_http(self):
+        self.s.codigo = 503
+        r = ejecutar("http", {"url": self.s.url}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "HTTP 503"))
+
+    def test_codigos_y_texto_esperados(self):
+        self.s.codigo, self.s.cuerpo = 401, b'{"status": "up"}'
+        self.assertTrue(ejecutar("http", {"url": self.s.url, "estado_esperado": [401]}, CTX).ok)
+        self.assertTrue(ejecutar("http", {"url": self.s.url, "estado_esperado": [200, 401],
+                                          "contiene": '"up"'}, CTX).ok)
+        r = ejecutar("http", {"url": self.s.url, "estado_esperado": [401], "contiene": "down"}, CTX)
+        self.assertFalse(r.ok)
+        self.assertIn("falta el texto", r.detalle)
+
+    def test_conexion_rechazada_sin_revelar_la_direccion(self):
+        r = ejecutar("http", {"url": f"http://127.0.0.1:{puerto_cerrado()}/"}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "conexión rechazada"))
+
+
+class TestTcp(unittest.TestCase):
+    def test_abierto_y_cerrado(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            self.assertTrue(ejecutar("tcp", {"host": "127.0.0.1", "puerto": s.getsockname()[1]},
+                                     CTX).ok)
+        self.assertFalse(ejecutar("tcp", {"host": "127.0.0.1", "puerto": puerto_cerrado()}, CTX).ok)
+
+
+class TestSystemd(unittest.TestCase):
+    """Usa un `systemctl` falso en el PATH para no depender del equipo."""
+
+    def systemctl(self, salida: str, codigo: int = 0):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        ruta = Path(carpeta.name) / "systemctl"
+        ruta.write_text(f"#!/bin/sh\ncat <<'FIN'\n{salida}\nFIN\nexit {codigo}\n")
+        ruta.chmod(ruta.stat().st_mode | stat.S_IEXEC)
+        parche = mock.patch.dict(os.environ, {"PATH": f"{carpeta.name}:/usr/bin:/bin"})
+        parche.start()
+        self.addCleanup(parche.stop)
+
+    def test_activa(self):
+        self.systemctl("LoadState=loaded\nActiveState=active\nSubState=running\n"
+                       "ActiveEnterTimestamp=Fri 2026-11-20 17:49:36 CET\nNRestarts=2")
+        r = ejecutar("systemd", {"unidad": "x.service"}, CTX)
+        self.assertEqual((r.ok, r.detalle), (True, "unidad active"))
+        self.assertEqual(r.datos["Reinicios"], "2")
+        self.assertEqual(r.datos["Activa desde"], "2026-11-20 17:49")
+
+    def test_parada_o_inexistente(self):
+        self.systemctl("LoadState=loaded\nActiveState=failed\nSubState=failed")
+        self.assertEqual(ejecutar("systemd", {"unidad": "x"}, CTX).detalle, "unidad failed")
+        self.systemctl("LoadState=not-found\nActiveState=inactive")
+        self.assertEqual(ejecutar("systemd", {"unidad": "x"}, CTX).detalle, "la unidad no existe")
+
+    def test_sin_systemd(self):
+        with mock.patch.dict(os.environ, {"PATH": "/no/existe"}):
+            r = ejecutar("systemd", {"unidad": "x"}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "systemd no está disponible en este equipo"))
+
+
+class TestDocker(unittest.TestCase):
+    def ctx(self, contenedores):
+        d = DockerFalso(contenedores)
+        self.addCleanup(d.cerrar)
+        return Contexto(2, d.ruta)
+
+    def test_evaluar_contenedor(self):
+        casos = [
+            ({"Status": "running"}, True, "en marcha"),
+            ({"Status": "running", "Health": {"Status": "healthy"}}, True, "en marcha (healthy)"),
+            ({"Status": "running", "Health": {"Status": "unhealthy"}}, False, "en marcha pero unhealthy"),
+            ({"Status": "running", "Health": {"Status": "starting"}}, False, "arrancando"),
+            ({"Status": "exited", "ExitCode": 137}, False, "exited (código 137)"),
+            ({"Status": "running", "Restarting": True}, False, "reiniciándose en bucle"),
+        ]
+        for estado, ok, detalle in casos:
+            with self.subTest(estado):
+                self.assertEqual(evaluar_contenedor({"State": estado}), (ok, detalle))
+
+    def test_proyecto_sano_ignora_los_run_sueltos(self):
+        ctx = self.ctx({
+            "a1": contenedor("app", {"Status": "running", "Health": {"Status": "healthy"}}),
+            "w1": contenedor("worker", {"Status": "running"}),
+            "x1": contenedor("migrar", {"Status": "exited", "ExitCode": 0}, oneoff="True"),
+        })
+        r = ejecutar("docker", {"proyecto": "p"}, ctx)
+        self.assertEqual((r.ok, r.detalle), (True, "2 contenedores en marcha"))
+        self.assertEqual(set(r.datos), {"app", "worker"})
+
+    def test_proyecto_con_un_servicio_caido(self):
+        ctx = self.ctx({
+            "a1": contenedor("app", {"Status": "running"}),
+            "w1": contenedor("worker", {"Status": "exited", "ExitCode": 1}),
+        })
+        r = ejecutar("docker", {"proyecto": "p"}, ctx)
+        self.assertEqual((r.ok, r.detalle), (False, "worker: exited (código 1)"))
+        self.assertTrue(ejecutar("docker", {"proyecto": "p", "ignorar": ["worker"]}, ctx).ok)
+
+    def test_proyecto_sin_contenedores(self):
+        r = ejecutar("docker", {"proyecto": "p"}, self.ctx({}))
+        self.assertEqual((r.ok, r.detalle), (False, "no hay contenedores del proyecto"))
+
+    def test_contenedor_por_nombre(self):
+        ctx = self.ctx({"web": contenedor("web", {"Status": "running"})})
+        r = ejecutar("docker", {"contenedor": "web"}, ctx)
+        self.assertTrue(r.ok)
+        self.assertIn("ejemplo:1", r.datos["Contenedor"])
+        r = ejecutar("docker", {"contenedor": "otro"}, ctx)
+        self.assertEqual((r.ok, r.detalle), (False, "el contenedor no existe"))
+
+    def test_sin_docker(self):
+        self.assertFalse(ejecutar("docker", {"proyecto": "p"}, CTX).ok)
+
+
+class TestCampos(unittest.TestCase):
+    def test_desde_formulario(self):
+        self.assertEqual(Campo("x", "X", "entero").desde_formulario(" 42 "), 42)
+        self.assertIsNone(Campo("x", "X", "entero").desde_formulario(""))
+        self.assertEqual(Campo("x", "X", "lista_enteros").desde_formulario("200, 401"), [200, 401])
+        self.assertEqual(Campo("x", "X", "lista_texto").desde_formulario("a, b,"), ["a", "b"])
+        self.assertTrue(Campo("x", "X", "booleano").desde_formulario("on"))
+        self.assertFalse(Campo("x", "X", "booleano").desde_formulario(None))
+        with self.assertRaises(ErrorValidacion):
+            Campo("x", "X", "entero").desde_formulario("mil")
+
+    def test_todos_los_tipos_se_describen_bien(self):
+        for tipo in TIPOS.values():
+            with self.subTest(tipo.nombre):
+                self.assertTrue(tipo.titulo and tipo.descripcion and tipo.campos)
+                self.assertEqual(len({c.nombre for c in tipo.campos}), len(tipo.campos))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,15 @@
+# Servicios del propio servidor gestionados por systemd.
+
+nombre = "Túnel"
+grupo = "Infraestructura"
+
+[[comprobacion]]
+nombre = "servicio"
+tipo = "systemd"
+unidad = "cloudflared.service"
+
+# Las unidades de usuario (systemctl --user) llevan `usuario = true`.
+# [[comprobacion]]
+# tipo = "systemd"
+# unidad = "mi-servicio.service"
+# usuario = true
