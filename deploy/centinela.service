@@ -1,0 +1,16 @@
+[Unit]
+Description=Centinela: vigilancia de las apps del servidor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/work/Centinela
+ExecStart=/usr/bin/python3 -m centinela servir
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

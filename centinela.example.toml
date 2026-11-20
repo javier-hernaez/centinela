@@ -1,0 +1,57 @@
+# Ejemplo de configuración de Centinela. Cópialo a centinela.toml y adáptalo.
+#
+# Cada [[app]] agrupa las comprobaciones de una aplicación. `activa = false`
+# desactiva la app entera o una sola comprobación. Los cambios se aplican en
+# la siguiente ronda, sin reiniciar (salvo «escuchar»).
+
+[general]
+escuchar = "127.0.0.1:8020"   # dirección del endpoint
+intervalo = 30                # segundos entre rondas
+fallos_para_alerta = 2        # rondas seguidas fallando para dar la app por caída
+tiempo_maximo = 5             # segundos por comprobación
+# docker = "/var/run/docker.sock"
+
+[[app]]
+nombre = "Mi app"
+activa = true
+
+  # HTTP: correcto si responde 2xx/3xx (o el código indicado).
+  [[app.comprobacion]]
+  nombre = "web"
+  tipo = "http"
+  url = "http://127.0.0.1:8000/healthz"
+  # estado_esperado = 200        # o una lista: [200, 401]
+  # contiene = "ok"              # texto que debe aparecer en la respuesta
+  # verificar_tls = true
+
+  # Docker por proyecto de Compose: todos sus contenedores en marcha y, si
+  # tienen healthcheck, healthy. Los servicios nuevos se vigilan solos.
+  [[app.comprobacion]]
+  nombre = "contenedores"
+  tipo = "docker"
+  proyecto = "mi-app"
+  # ignorar = ["migraciones"]    # servicios de Compose que pueden estar parados
+
+  # Docker por nombre de contenedor.
+  [[app.comprobacion]]
+  nombre = "worker"
+  tipo = "docker"
+  contenedor = "mi-app-worker-1"
+  activa = false
+
+  # Puerto TCP abierto.
+  [[app.comprobacion]]
+  nombre = "base de datos"
+  tipo = "tcp"
+  host = "127.0.0.1"
+  puerto = 5432
+  activa = false
+
+[[app]]
+nombre = "Túnel"
+activa = true
+
+  # Unidad de systemd activa (`usuario = true` para las de systemctl --user).
+  [[app.comprobacion]]
+  tipo = "systemd"
+  unidad = "cloudflared.service"
