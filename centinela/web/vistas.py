@@ -1,8 +1,9 @@
 """Páginas HTML del panel.
 
-Quien no ha entrado con la clave ve el estado, las estadísticas y los
-incidentes, pero no qué se vigila exactamente (URL, contenedores, unidades)
-ni los datos técnicos de cada comprobación.
+Quien no ha entrado con la clave (si el panel es público) ve el estado, las
+estadísticas y los incidentes, pero no qué se vigila exactamente (URL,
+contenedores, unidades), ni los datos técnicos de cada comprobación, ni las
+órdenes para investigar en el servidor.
 """
 
 from __future__ import annotations
@@ -10,22 +11,41 @@ from __future__ import annotations
 import time
 import urllib.parse
 from dataclasses import dataclass
+from functools import cached_property
 from html import escape as e
 
-from .. import __version__
-from ..almacen import GLOBAL
+from .. import __version__, sistema
+from ..almacen import GLOBAL, Parada
 from ..config import App, Comprobacion
+from ..explicaciones import cuando_se_da_por_caida, explicar, que_se_comprueba
 from ..monitor import Monitor
 from ..tipos import TIPOS, Tipo
 from . import graficos
+from .diagnostico import diagnosticar
 from .formato import duracion, fecha_hora, hace, ms, porcentaje
 
 PERIODOS = {"24h": ("24 horas", 86400, "%H:%M"),
             "7d": ("7 días", 7 * 86400, "%d/%m %H:%M"),
             "30d": ("30 días", 30 * 86400, "%d/%m")}
+# Barras de disponibilidad de cada periodo: (número de barras, horas por barra);
+# 0 horas por barra quiere decir una barra por día natural.
+BARRAS = {"24h": (24, 1), "7d": (42, 4), "30d": (30, 0)}
 
 ETIQUETAS = {"ok": "Funciona", "fallo": "Caída", "pendiente": "Comprobando…",
+             "arrancando": "Arrancando…", "aviso": "Ha fallado",
              "desactivada": "Desactivada", "vacia": "Sin comprobaciones"}
+# Símbolo de cada estado: el color no debe ser lo único que lo distinga.
+ICONOS = {"ok": "✓", "fallo": "✕", "aviso": "!", "arrancando": "…", "pendiente": "…",
+          "desactivada": "–", "vacia": "–"}
+GRAVEDAD = {"fallo": 0, "arrancando": 1}
+DIAS_PARADAS = 7
+MAX_PARADAS = 20
+CAUSAS = {
+    "apagado": "El servidor estuvo apagado o reiniciándose (por ejemplo, por un corte de luz).",
+    "centinela": "El servidor siguió encendido, pero Centinela estaba parado.",
+    "desconocida": ("Nadie estaba comprobando: el servidor estuvo apagado o Centinela parado "
+                    "(de antes de que Centinela empezara a apuntar sus arranques)."),
+}
 
 
 @dataclass(frozen=True)
@@ -43,6 +63,10 @@ class Vista:
     def almacen(self):
         return self.monitor.almacen
 
+    @cached_property
+    def sistema(self) -> sistema.Sistema:
+        return sistema.leer(self.monitor.rutas.datos)
+
 
 def q(texto: str) -> str:
     return urllib.parse.quote(texto, safe="")
@@ -58,30 +82,51 @@ def url_comprobacion(c: Comprobacion) -> str:
 
 # --- piezas comunes ------------------------------------------------------------
 
-def pagina(v: Vista, titulo: str, cuerpo: str, refresco: int | None = None) -> str:
+SECCIONES = (("panel", "/", "Panel"), ("servidor", "/servidor", "Servidor"),
+             ("incidentes", "/incidentes", "Incidentes"))
+
+
+def pagina(v: Vista, titulo: str, cuerpo: str, refresco: int | None = None,
+           seccion: str = "") -> str:
     meta = f'<meta http-equiv="refresh" content="{refresco}">' if refresco else ""
+    pestanas = ""
+    if v.admin or v.config.general.panel_publico:
+        abiertos = len(v.almacen.incidentes(limite=200, solo_abiertos=True))
+        enlaces = []
+        for clave, href, texto in SECCIONES:
+            actual = ' aria-current="page"' if clave == seccion else ""
+            insignia = (f' <span class="insignia" aria-label="{abiertos} en curso">{abiertos}</span>'
+                        if clave == "incidentes" and abiertos else "")
+            enlaces.append(f'<a href="{href}"{actual}>{texto}{insignia}</a>')
+        pestanas = f'<nav class="pestanas" aria-label="Secciones">{"".join(enlaces)}</nav>'
     if v.admin:
-        menu = (f'<a href="/nueva-pagina">Añadir página</a><a href="/nueva-app">Añadir app</a>'
-                f'<a href="/descubrir">Descubrir</a>'
-                f'<form method="post" action="/salir">{campo_csrf(v)}'
-                f'<button class="enlace">Salir</button></form>')
+        cuenta = (f'<details class="menu"><summary>Gestionar</summary><div class="menu-lista">'
+                  f'<a href="/nueva-pagina">Añadir página</a><a href="/nueva-app">Añadir app</a>'
+                  f'<a href="/descubrir">Descubrir contenedores</a>'
+                  f'<form method="post" action="/salir">{campo_csrf(v)}'
+                  f'<button class="enlace">Salir</button></form></div></details>')
     elif v.hay_clave:
-        menu = '<a href="/entrar">Entrar</a>'
+        cuenta = '<a class="entrar" href="/entrar">Entrar</a>'
     else:
-        menu = ""
+        cuenta = ""
     ultima = v.monitor.ultima_ronda
     pie = f"Última comprobación {hace(ultima)}" if ultima else "Todavía no hay comprobaciones"
     return f"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171a20" media="(prefers-color-scheme: dark)">
 {meta}<title>{e(titulo)} · Centinela</title>
 <link rel="icon" href="/icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icono-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Centinela">
 <link rel="stylesheet" href="/estilos.css?v={__version__}">
 </head><body>
 <header class="cabecera"><div class="contenedor">
 <a class="marca" href="/"><img src="/icono.svg" alt="" width="22" height="22">Centinela</a>
-<nav><a href="/">Panel</a><a href="/incidentes">Incidentes</a>{menu}</nav>
+{pestanas}{cuenta}
 </div></header>
 <main class="contenedor">{cuerpo}</main>
 <footer class="contenedor pie">{pie} · <a href="/estado">/estado</a></footer>
@@ -99,6 +144,10 @@ def boton_post(v: Vista, accion: str, texto: str, clase: str = "secundario") -> 
 
 def pastilla(estado: str) -> str:
     return f'<span class="pastilla {estado}">{ETIQUETAS[estado]}</span>'
+
+
+def icono(estado: str) -> str:
+    return f'<span class="icono {estado}" aria-hidden="true">{ICONOS[estado]}</span>'
 
 
 def avisos(v: Vista) -> str:
@@ -123,6 +172,228 @@ def latencia_media_24h(v: Vista, app: App) -> float | None:
     return sum(medias) / len(medias) if medias else None
 
 
+def series_barras(v: Vista, claves: list[str], periodo: str
+                  ) -> dict[str, list[tuple[str, float | None]]]:
+    n, horas = BARRAS[periodo]
+    if horas:
+        return {k: graficos.serie_horas(serie, horas)
+                for k, serie in v.almacen.por_horas(claves, n, horas).items()}
+    return {k: graficos.serie_dias(serie) for k, serie in v.almacen.por_dias(claves, n).items()}
+
+
+def ultimos(periodo: str) -> str:
+    texto = PERIODOS[periodo][0]
+    return f"Últimas {texto}" if texto.endswith("horas") else f"Últimos {texto}"
+
+
+def barras(serie, periodo: str, nombre: str, resumen: bool = False) -> str:
+    grafica = graficos.barras(serie, f"Disponibilidad de {nombre}: {ultimos(periodo).lower()}",
+                              f"hace {PERIODOS[periodo][0]}")
+    texto = resumen_barras(serie, periodo, completo=resumen)
+    return grafica + (f'<p class="resumen-barras">{e(texto)}</p>' if texto else "")
+
+
+def resumen_barras(serie, periodo: str, completo: bool) -> str:
+    """Los tramos con fallos, en texto. Con `completo`, también si no hubo ninguno."""
+    malos = [(t, r) for t, r in serie if r is not None and r < 0.999]
+    vacios = sum(1 for _, r in serie if r is None)
+    if not malos:
+        if not completo:
+            return ""
+        texto = f"Sin fallos en {ultimos(periodo).lower()}"
+    else:
+        partes = [f"{t} ({porcentaje(r)})" for t, r in reversed(malos)]
+        extra = f" y {len(partes) - 3} más" if len(partes) > 3 else ""
+        texto = "Con fallos: " + "; ".join(partes[:3]) + extra
+    if completo and vacios:
+        texto += f". {vacios} {'tramo' if vacios == 1 else 'tramos'} sin datos (nadie comprobaba)"
+    return texto + "."
+
+
+# --- estado de cada comprobación, en palabras ----------------------------------
+
+def estado_visible(v: Vista, c: Comprobacion, app_activa: bool = True) -> str:
+    """Como `estado_comprobacion`, pero distingue «ha fallado, aún sin confirmar»."""
+    estado = v.monitor.estado_comprobacion(c, app_activa)
+    if estado == "ok":
+        s = v.monitor.seguimiento(c.clave)
+        if s and s.fallos_seguidos:
+            return "aviso"
+    return estado
+
+
+def resumen_comprobacion(v: Vista, c: Comprobacion, estado: str) -> str:
+    """Una línea corta: qué le pasa a la comprobación y desde cuándo."""
+    s = v.monitor.seguimiento(c.clave)
+    if estado == "desactivada":
+        return "Desactivada: no se comprueba"
+    if estado == "pendiente" or s is None:
+        return "Esperando la primera comprobación"
+    ahora = time.time()
+    detalle = s.resultado.detalle
+    if estado == "fallo":
+        return f"Caída desde hace {duracion(ahora - s.desde)} · {detalle}"
+    if estado == "arrancando":
+        return f"Aún no responde ({detalle}); el servidor se acaba de encender"
+    if estado == "aviso":
+        veces = "1 vez" if s.fallos_seguidos == 1 else f"{s.fallos_seguidos} veces"
+        return f"Ha fallado {veces} ({detalle}); aún no se da por caída"
+    if TIPOS[c.tipo].mide_latencia and s.resultado.ms:
+        detalle += f" en {ms(s.resultado.ms)}"
+    return detalle
+
+
+def lista_servicios(v: Vista, app: App) -> str:
+    filas = []
+    for c in app.comprobaciones:
+        estado = estado_visible(v, c, app.activa)
+        filas.append(f'<li class="{estado}">{icono(estado)}<span class="nombre">{e(c.nombre)}</span>'
+                     f'<span class="texto">{e(resumen_comprobacion(v, c, estado))}</span></li>')
+    if not filas:
+        return '<p class="suave">Sin comprobaciones todavía.</p>'
+    return f'<ul class="servicios">{"".join(filas)}</ul>'
+
+
+# --- widgets del servidor y de la vigilancia -----------------------------------
+
+def medidor(fraccion: float | None, nivel: str, etiqueta: str) -> str:
+    if fraccion is None:
+        return ""
+    ancho = max(0.0, min(1.0, fraccion)) * 100
+    return (f'<svg class="medidor" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" '
+            f'aria-label="{e(etiqueta)}"><rect class="medidor-fondo" width="100" height="6" rx="3"/>'
+            f'<rect class="medidor-{nivel}" width="{ancho:.1f}" height="6" rx="3"/></svg>')
+
+
+def nivel_sistema(si: sistema.Sistema) -> str:
+    niveles = {m.nivel for m in si.medidas}
+    return "grave" if "grave" in niveles else "aviso" if "aviso" in niveles else "ok"
+
+
+NIVELES = {"ok": ("ok", "Bien"), "aviso": ("aviso", "Va justo"), "grave": ("fallo", "Problema")}
+
+
+def encendido(si: sistema.Sistema) -> tuple[str, str]:
+    if si.arranque is None:
+        return "Encendido desde: desconocido", ""
+    return (f"Encendido desde hace {duracion(time.time() - si.arranque)}",
+            f"Se encendió el {fecha_hora(si.arranque)}.")
+
+
+def widget_servidor(v: Vista) -> str:
+    si = v.sistema
+    clase, texto = NIVELES[nivel_sistema(si)]
+    titulo, subtitulo = encendido(si)
+    medidas = "".join(
+        f'<li title="{e(m.explicacion)}"><div class="medida-cabeza"><span>{e(m.nombre)}</span>'
+        f'<b class="{m.nivel}">{e(m.valor)}</b></div>'
+        f'{medidor(m.fraccion, m.nivel, f"{m.nombre}: {m.valor}")}</li>'
+        for m in si.medidas)
+    return f"""<section class="widget">
+<div class="widget-cabeza"><h3>Servidor</h3><span class="pastilla {clase}">{texto}</span></div>
+<p class="widget-grande">{e(titulo)}</p><p class="suave">{e(subtitulo)} Centinela se ejecuta
+en esta misma máquina.</p>
+<ul class="medidas">{medidas}</ul>
+<a class="mas" href="/servidor">Detalles y paradas del servidor</a></section>"""
+
+
+def paradas_y_cobertura(v: Vista) -> tuple[list[Parada], float | None]:
+    """Paradas de los últimos días y fracción de ese tiempo en que sí se comprobó."""
+    ahora = int(time.time())
+    g = v.config.general
+    desde = ahora - DIAS_PARADAS * 86400
+    paradas = v.almacen.paradas(desde, int(max(3 * g.intervalo, 120)))
+    primera = v.almacen.primera_ronda()
+    if primera is None:
+        return paradas, None
+    inicio = max(desde, primera)
+    total = ahora - inicio
+    perdido = sum(max(0, min(p.fin, ahora) - max(p.inicio, inicio)) for p in paradas)
+    return paradas, (1 - perdido / total) if total > 0 else None
+
+
+def comprobaciones(n: int) -> str:
+    return "1 comprobación" if n == 1 else f"{n} comprobaciones"
+
+
+def texto_parada(p: Parada) -> str:
+    return f"del {fecha_hora(p.inicio)} al {fecha_hora(p.fin)} ({duracion(p.duracion)})"
+
+
+def widget_vigilancia(v: Vista) -> str:
+    m = v.monitor
+    g = v.config.general
+    if m.caducado():
+        clase, texto = "fallo", "Parada"
+    else:
+        clase, texto = "ok", "Comprobando"
+    ultima = m.ultima_ronda
+    titulo = f"Última ronda {hace(ultima)}" if ultima else "Aún no ha hecho ninguna ronda"
+    tarda = ""
+    if m.duracion_ronda is not None:
+        tarda = (f", y cada ronda tarda {ms(m.duracion_ronda * 1000)}" if m.duracion_ronda < 1
+                 else f", y cada ronda tarda {m.duracion_ronda:.1f} s".replace(".", ","))
+    paradas, cobertura = paradas_y_cobertura(v)
+    filas = [f'<li><span>Centinela en marcha desde</span><b>hace {duracion(time.time() - m.iniciado)}</b></li>']
+    if cobertura is not None:
+        nivel = "ok" if cobertura >= 0.99 else "aviso" if cobertura >= 0.9 else "grave"
+        filas.append(
+            f'<li title="Parte del tiempo en que Centinela estaba comprobando. En el resto no se '
+            f'sabe si las apps funcionaban, y no cuenta para la disponibilidad.">'
+            f'<div class="medida-cabeza"><span>Tiempo vigilado ({DIAS_PARADAS} días)</span>'
+            f'<b class="{nivel}">{porcentaje(cobertura)}</b></div>'
+            f'{medidor(cobertura, nivel, f"Tiempo vigilado: {porcentaje(cobertura)}")}</li>')
+    if paradas:
+        p = paradas[0]
+        ultima_parada = (f'<p class="parada"><b>Última parada:</b> {e(texto_parada(p))}. '
+                         f'{e(CAUSAS[p.causa])}</p>')
+    else:
+        ultima_parada = (f'<p class="parada suave">Sin paradas en los últimos {DIAS_PARADAS} '
+                         'días.</p>')
+    return f"""<section class="widget">
+<div class="widget-cabeza"><h3>Vigilancia</h3><span class="pastilla {clase}">{texto}</span></div>
+<p class="widget-grande">{e(titulo)}</p>
+<p class="suave">Hace {comprobaciones(len(v.config.vigiladas()))} cada {g.intervalo:g} s{tarda}.</p>
+<ul class="medidas">{"".join(filas)}</ul>{ultima_parada}</section>"""
+
+
+def caja_pistas(pistas) -> str:
+    if not pistas:
+        return ""
+    items = "".join(f'<li class="{p.nivel}"><b>{e(p.titulo)}</b><p>{e(p.texto)}</p></li>'
+                    for p in pistas)
+    return (f'<section class="pistas" aria-labelledby="pistas-titulo">'
+            f'<h2 id="pistas-titulo">Qué está pasando</h2><ul>{items}</ul></section>')
+
+
+def leyenda(v: Vista) -> str:
+    g = v.config.general
+    n = g.fallos_para_alerta
+    filas = [
+        ("ok", "Funciona", "la última comprobación fue bien."),
+        ("aviso", "Ha fallado", f"falló la última vez, pero aún no se da por caída (hacen falta {n} "
+                                "fallos seguidos). Puede ser un fallo suelto."),
+        ("fallo", "Caída", f"ha fallado {n} veces seguidas o más. Se abre un incidente que sigue "
+                           "abierto hasta que vuelva a funcionar."),
+        ("arrancando", "Arrancando…", f"el servidor se encendió hace menos de "
+                                      f"{duracion(g.gracia_arranque)} y esto aún no responde; se "
+                                      "le da tiempo antes de darlo por caído."),
+        ("desactivada", "Desactivada", "está configurada, pero no se comprueba."),
+    ]
+    estados = "".join(f'<li>{icono(k)}<b>{e(t)}</b>: {e(x)}</li>' for k, t, x in filas)
+    return f"""<details class="leyenda"><summary>Cómo leer este panel</summary>
+<ul class="leyenda-estados">{estados}</ul>
+<p><b>Barras</b>: cada una es una hora de las últimas 24 horas (pasa el ratón por encima para ver
+cuál). Verde: ha funcionado el 99,9 % del tiempo o más; amarillo: entre el 99 y el 99,9 %; rojo:
+menos del 99 %; gris: sin datos, porque nadie comprobaba (el servidor estaba apagado o Centinela
+parado).</p>
+<p><b>Disponibilidad</b>: qué parte de las comprobaciones salió bien en ese periodo. Solo cuenta
+el tiempo vigilado: las horas con el servidor apagado no suman ni restan.</p>
+<p><b>Respuesta</b>: lo que tarda en contestar una página o un puerto. La media dice cómo va
+normalmente; el p95 es el valor por debajo del cual quedan el 95 % de las respuestas, así que
+muestra los momentos lentos sin dejarse engañar por un pico suelto.</p></details>"""
+
+
 # --- panel ---------------------------------------------------------------------
 
 def panel(v: Vista) -> str:
@@ -131,57 +402,73 @@ def panel(v: Vista) -> str:
     instantanea = v.monitor.instantanea()
     vigiladas = config.vigiladas()
     apps_ids = [a.id for a in config.apps]
-    dias = v.almacen.por_dias(apps_ids, 30)
+    series = series_barras(v, apps_ids, "24h")
     disp_24 = v.almacen.disponibilidad([GLOBAL, *apps_ids], ahora - 86400)
     disp_30 = v.almacen.disponibilidad([GLOBAL, *apps_ids], ahora - 30 * 86400)
-    abiertos = v.almacen.incidentes_abiertos()
+    abiertos = v.almacen.incidentes(limite=200, solo_abiertos=True)
 
     if not config.apps:
         return pagina(v, "Panel", avisos(v) + panel_vacio(v))
 
     fallan = instantanea["fallan"]
-    if instantanea["estado"] == "ok":
-        titular = ("ok", "Todo funciona",
-                   f"{len(vigiladas)} comprobaciones en {sum(1 for a in config.apps if a.vigiladas)} apps")
-    elif fallan:
+    n_apps = sum(1 for a in config.apps if a.vigiladas)
+    arrancando = [c for c in vigiladas if v.monitor.estado_comprobacion(c) == "arrancando"]
+    if fallan:
         n = len(fallan)
         titular = ("fallo", "1 comprobación caída" if n == 1 else f"{n} comprobaciones caídas",
                    ", ".join(fallan))
-    else:
+    elif v.monitor.caducado():
         titular = ("fallo", "El monitor no está comprobando", "; ".join(instantanea["avisos"]))
+    elif arrancando:
+        titular = ("arrancando", "El servidor está arrancando",
+                   f"{len(arrancando)} de {len(vigiladas)} comprobaciones aún no responden.")
+    else:
+        titular = ("ok", "Todo funciona",
+                   f"Las {len(vigiladas)} comprobaciones de {n_apps} apps responden bien."
+                   if len(vigiladas) != 1 else "La única comprobación responde bien.")
+    ultima = v.monitor.ultima_ronda
+    contexto = (f"Centinela lo comprueba todo cada {config.general.intervalo:g} s"
+                + (f"; la última vez, {hace(ultima)}." if ultima else "."))
+    actualizar = '<a class="actualizar" href="/">Actualizar</a>'
 
     resumen = f"""<section class="titular {titular[0]}">
-<div><h1>{e(titular[1])}</h1><p>{e(titular[2])}</p></div>
+<div class="titular-texto">{icono(titular[0])}<div><h1>{e(titular[1])}</h1><p>{e(titular[2])}</p>
+<p class="contexto">{e(contexto)} {actualizar}</p></div></div>
 <div class="datos">
 {dato("Disponibilidad 24 h", porcentaje(disp_24.get(GLOBAL)))}
 {dato("Disponibilidad 30 días", porcentaje(disp_30.get(GLOBAL)))}
 {dato("Incidentes abiertos", str(len(abiertos)), "alerta" if abiertos else "")}
 </div></section>"""
 
+    widgets = (f'<section class="grupo"><h2>Servidor y vigilancia</h2><div class="rejilla">'
+               f'{widget_servidor(v)}{widget_vigilancia(v)}</div></section>')
+
     grupos = []
     for grupo, apps in config.por_grupo():
         tarjetas = []
-        for app in apps:
-            estado = v.monitor.estado_app(app)
+        estados = {a.id: v.monitor.estado_app(a) for a in apps}
+        # Lo que falla va primero: es lo que se viene a buscar.
+        for app in sorted(apps, key=lambda a: GRAVEDAD.get(estados[a.id], len(GRAVEDAD))):
+            estado = estados[app.id]
             latencia = latencia_media_24h(v, app)
             extra = f" · respuesta media {ms(latencia)}" if latencia is not None else ""
-            n = len(app.vigiladas)
             descripcion = f'<p class="descripcion">{e(app.descripcion)}</p>' if app.descripcion else ""
             tarjetas.append(f"""<a class="tarjeta {estado}" href="{url_app(app)}">
 <div class="tarjeta-cabeza"><h3>{e(app.nombre)}</h3>{pastilla(estado)}</div>
-{descripcion}
-{graficos.barras_dias(dias[app.id], f"Disponibilidad diaria de {app.nombre}")}
-<p class="pie-tarjeta"><span>30 días: <b>{porcentaje(disp_30.get(app.id))}</b></span>
-<span>{n} {"comprobación" if n == 1 else "comprobaciones"}{extra}</span></p>
+{descripcion}{lista_servicios(v, app)}
+{barras(series[app.id], "24h", app.nombre)}
+<p class="pie-tarjeta"><span>Disponible en 24 h: <b>{porcentaje(disp_24.get(app.id))}</b></span>
+<span>{extra.removeprefix(" · ")}</span></p>
 </a>""")
         grupos.append(f'<section class="grupo"><h2>{e(grupo)}</h2>'
                       f'<div class="rejilla">{"".join(tarjetas)}</div></section>')
 
-    recientes = v.almacen.incidentes(limite=6)
-    lista = lista_incidentes(v, recientes) if recientes else '<p class="suave">Ningún incidente registrado.</p>'
-    return pagina(v, "Panel", avisos(v) + resumen + aviso_sin_clave(v) + "".join(grupos)
-                  + f'<section class="grupo"><h2>Últimos incidentes</h2>{lista}'
-                  f'<p><a href="/incidentes">Ver todos</a></p></section>', refresco=60)
+    en_curso = (f'<section class="grupo"><h2>Incidentes en curso</h2>'
+                f'{lista_incidentes(v, abiertos)}</section>' if abiertos else "")
+    pistas = caja_pistas(diagnosticar(v.monitor, v.sistema))
+    return pagina(v, f"{ICONOS[titular[0]]} {titular[1]}",
+                  avisos(v) + resumen + aviso_sin_clave(v) + pistas + en_curso
+                  + "".join(grupos) + widgets + leyenda(v), refresco=30, seccion="panel")
 
 
 def aviso_sin_clave(v: Vista) -> str:
@@ -217,39 +504,98 @@ def lista_incidentes(v: Vista, incidentes) -> str:
         app, c = etiquetas.get(inc.clave, (None, None))
         nombre = (f'<a href="{url_app(app)}">{e(app.nombre)}</a> · {e(c.nombre)}'
                   if app else e(inc.clave))
-        estado = ('<span class="pastilla fallo">En curso</span>' if inc.fin is None
-                  else '<span class="pastilla resuelto">Resuelto</span>')
-        filas.append(f"""<li><div class="incidente-cabeza">{estado}<b>{nombre}</b></div>
-<p>{e(inc.detalle)}</p>
-<p class="suave">{fecha_hora(inc.inicio)} · {"dura ya" if inc.fin is None else "duró"}
-{duracion(inc.duracion)}</p></li>""")
+        significa = (f'<p class="significa">{e(explicar(c, inc.detalle).significa)}</p>'
+                     if c else "")
+        filas.append(f"""<li><div class="incidente-cabeza"><span class="pastilla fallo">En curso</span>
+<b>{nombre}</b></div>
+<p><b>{e(inc.detalle)}</b></p>{significa}
+<p class="suave">Desde {fecha_hora(inc.inicio)} · dura ya {duracion(inc.duracion)}</p></li>""")
     return f'<ul class="incidentes">{"".join(filas)}</ul>'
 
 
+SIN_INCIDENTES = '<p class="suave">Ningún incidente en curso.</p>'
+
+
 def incidentes(v: Vista) -> str:
-    lista = v.almacen.incidentes(limite=200)
-    abiertos = [i for i in lista if i.fin is None]
-    cerrados = [i for i in lista if i.fin is not None]
-    total = sum(i.duracion for i in cerrados)
-    media = duracion(total / len(cerrados)) if cerrados else "—"
-    cabecera = f"""<h1>Incidentes</h1>
-<div class="datos fila">{dato("En curso", str(len(abiertos)), "alerta" if abiertos else "")}
-{dato("Resueltos", str(len(cerrados)))}{dato("Duración media", media)}</div>"""
-    cuerpo = lista_incidentes(v, lista) if lista else '<p class="suave">Ningún incidente registrado.</p>'
-    return pagina(v, "Incidentes", cabecera + cuerpo, refresco=60)
+    abiertos = v.almacen.incidentes(limite=200, solo_abiertos=True)
+    g = v.config.general
+    cabecera = f"""<h1>Incidentes en curso</h1>
+<p class="intro">Un incidente se abre cuando una comprobación falla {g.fallos_para_alerta} veces
+seguidas, y se cierra solo en cuanto vuelve a funcionar. Aquí solo aparecen los que siguen
+abiertos.</p>
+<div class="datos fila">{dato("En curso", str(len(abiertos)), "alerta" if abiertos else "")}</div>"""
+    cuerpo = lista_incidentes(v, abiertos) if abiertos else SIN_INCIDENTES
+    return pagina(v, "Incidentes", cabecera + cuerpo, refresco=60, seccion="incidentes")
+
+
+# --- servidor ------------------------------------------------------------------
+
+def servidor(v: Vista) -> str:
+    si = v.sistema
+    m = v.monitor
+    titulo, subtitulo = encendido(si)
+    clase, texto = NIVELES[nivel_sistema(si)]
+    medidas = "".join(
+        f'<article class="comprobacion"><div class="medida-cabeza"><h3>{e(x.nombre)}</h3>'
+        f'<b class="{x.nivel}">{e(x.valor)}</b></div>'
+        f'{medidor(x.fraccion, x.nivel, f"{x.nombre}: {x.valor}")}'
+        f'<p class="suave">{e(x.explicacion)}</p></article>'
+        for x in si.medidas) or '<p class="suave">No se pueden leer los datos de este sistema.</p>'
+
+    paradas, cobertura = paradas_y_cobertura(v)
+    if paradas:
+        lista = "".join(
+            f'<li><div class="incidente-cabeza"><span class="pastilla resuelto">'
+            f'{e(duracion(p.duracion))}</span><b>{e(texto_parada(p))}</b></div>'
+            f'<p>{e(CAUSAS[p.causa])}</p></li>' for p in paradas[:MAX_PARADAS])
+        lista = f'<ul class="incidentes">{lista}</ul>'
+        if len(paradas) > MAX_PARADAS:
+            lista += (f'<p class="suave">Y {len(paradas) - MAX_PARADAS} más, más antiguas. '
+                      'Tantas paradas seguidas suelen indicar que Centinela se reinicia en '
+                      'bucle: mira su registro con journalctl.</p>')
+    else:
+        lista = f'<p class="suave">Sin paradas en los últimos {DIAS_PARADAS} días.</p>'
+    vigilado = (dato(f"Tiempo vigilado ({DIAS_PARADAS} días)", porcentaje(cobertura))
+                if cobertura is not None else "")
+
+    cuerpo = f"""<div class="cabeza-app"><div><h1>Servidor {pastilla_nivel(clase, texto)}</h1>
+<p class="descripcion">{e(titulo)}. {e(subtitulo)}</p></div></div>
+<p class="intro">Centinela se ejecuta en la misma máquina que lo que vigila. Si esta máquina va
+justa de memoria, de disco o de CPU, todas las apps lo notan a la vez; por eso conviene mirarla
+también.</p>
+<div class="datos fila">{dato("Centinela en marcha desde", f"hace {duracion(time.time() - m.iniciado)}")}
+{dato("Última ronda", hace(m.ultima_ronda) if m.ultima_ronda else "—")}{vigilado}</div>
+<div class="rejilla">{medidas}</div>
+
+<section class="grupo"><h2>Paradas de los últimos {DIAS_PARADAS} días</h2>
+<p class="intro">Momentos en que nadie estaba comprobando nada. Durante una parada no se sabe si las
+apps funcionaban, así que ese tiempo no cuenta para la disponibilidad y sale en gris en las
+barras.</p>{lista}</section>
+
+<section class="grupo"><h2>Si se apaga el servidor, Centinela también</h2>
+<p class="intro">Centinela no puede avisar de su propia caída: si la máquina se apaga o se queda sin
+internet, el panel deja de responder. Para enterarte también de eso, vigila
+<a href="/estado">/estado</a> desde fuera con un servicio externo (UptimeRobot, Better Stack,
+Healthchecks…): responde 200 si todo va bien y 503 si algo falla; si no responde, es que el
+servidor entero está caído o sin conexión.</p></section>"""
+    return pagina(v, "Servidor", cuerpo, refresco=60, seccion="servidor")
+
+
+def pastilla_nivel(clase: str, texto: str) -> str:
+    return f'<span class="pastilla {clase}">{e(texto)}</span>'
 
 
 # --- detalle de una app --------------------------------------------------------
 
 def detalle_app(v: Vista, app: App, periodo: str) -> str:
-    nombre_periodo, segundos, formato_hora = PERIODOS[periodo]
+    _, segundos, formato_hora = PERIODOS[periodo]
     ahora = int(time.time())
     estado = v.monitor.estado_app(app)
     disp = {k: v.almacen.disponibilidad([app.id], ahora - s)[app.id]
             for k, s in (("24 h", 86400), ("7 días", 7 * 86400), ("30 días", 30 * 86400),
                          ("90 días", 90 * 86400))}
-    barras = graficos.barras_dias(v.almacen.por_dias([app.id], 90)[app.id],
-                                  f"Disponibilidad diaria de {app.nombre}")
+    grafica_barras = barras(series_barras(v, [app.id], periodo)[app.id], periodo, app.nombre,
+                            resumen=True)
 
     acciones = ""
     if v.admin:
@@ -270,38 +616,52 @@ def detalle_app(v: Vista, app: App, periodo: str) -> str:
         tarjetas = ['<p class="suave">Esta app aún no tiene comprobaciones.</p>']
 
     claves = [c.clave for c in app.comprobaciones]
-    historial = v.almacen.incidentes(claves, limite=20)
-    lista = lista_incidentes(v, historial) if historial else '<p class="suave">Ningún incidente registrado.</p>'
+    abiertos = v.almacen.incidentes(claves, limite=200, solo_abiertos=True)
+    en_curso = (f'<section class="grupo"><h2>Incidentes en curso</h2>'
+                f'{lista_incidentes(v, abiertos)}</section>' if abiertos else "")
 
     cuerpo = f"""<p class="migas"><a href="/">Panel</a> · {e(app.grupo)}</p>
 <div class="cabeza-app"><div><h1>{e(app.nombre)} {pastilla(estado)}</h1>{descripcion}</div>{acciones}</div>
 {avisos(v)}
 <section class="bloque">
+{lista_servicios(v, app)}
 <div class="datos fila">{"".join(dato(f"Disponibilidad {k}", porcentaje(r)) for k, r in disp.items())}</div>
-<h3 class="subtitulo">Últimos 90 días</h3>{barras}
+<div class="titulo-seccion"><h3 class="subtitulo">{e(ultimos(periodo))}</h3>
+<nav class="selector" aria-label="Periodo">{selector}</nav></div>{grafica_barras}
 </section>
-<div class="titulo-seccion"><h2>Comprobaciones</h2><nav class="selector" aria-label="Periodo">{selector}</nav></div>
-{"".join(tarjetas)}
-<section class="grupo"><h2>Incidentes</h2>{lista}</section>"""
-    return pagina(v, app.nombre, cuerpo, refresco=None if v.admin else 60)
+{en_curso}
+<h2>Comprobaciones</h2>
+<p class="intro">{e(cuando_se_da_por_caida(v.config.general))}</p>
+{"".join(tarjetas)}"""
+    return pagina(v, app.nombre, cuerpo, refresco=None if v.admin else 60, seccion="panel")
+
+
+def caja_explicacion(v: Vista, c: Comprobacion, estado: str) -> str:
+    s = v.monitor.seguimiento(c.clave)
+    if s is None or estado not in ("fallo", "aviso", "arrancando"):
+        return ""
+    x = explicar(c, s.resultado.detalle)
+    titulo = {"fallo": "Qué significa", "aviso": "Qué significa este fallo",
+              "arrancando": "Qué significa (si no se arregla solo al terminar de arrancar)"}[estado]
+    partes = [f'<h4>{titulo}</h4><p>{e(x.significa)}</p>']
+    if v.admin and x.hacer:
+        partes.append('<h4>Qué puedes hacer</h4><ul>'
+                      + "".join(f"<li>{e(h)}</li>" for h in x.hacer) + "</ul>")
+    clase = "fallo" if estado == "fallo" else "aviso"
+    return f'<div class="explicacion {clase}">{"".join(partes)}</div>'
 
 
 def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
                          segundos: int, formato_hora: str) -> str:
     tipo = TIPOS[c.tipo]
     ahora = int(time.time())
-    estado = v.monitor.estado_comprobacion(c, app.activa)
+    estado = estado_visible(v, c, app.activa)
     s = v.monitor.seguimiento(c.clave)
 
-    linea = ""
-    if s and s.comprobado:
-        desde = "caída desde" if s.en_fallo else "funciona desde"
-        linea = (f'<p class="detalle">{e(s.resultado.detalle)}'
-                 f'<span class="suave"> · {desde} hace {duracion(ahora - s.desde)}</span></p>')
-        if s.fallos_seguidos and not s.en_fallo:
-            veces = "1 vez" if s.fallos_seguidos == 1 else f"{s.fallos_seguidos} veces seguidas"
-            linea += (f'<p class="suave">Ha fallado {veces}; '
-                      'se dará por caída si sigue fallando.</p>')
+    linea = f'<p class="detalle">{icono(estado)} {e(resumen_comprobacion(v, c, estado))}</p>'
+    if s and s.comprobado and estado == "ok":
+        linea += (f'<p class="suave">Funciona sin interrupción desde hace {duracion(ahora - s.desde)}'
+                  f' · comprobada {hace(s.comprobado)}</p>')
 
     disp = {k: v.almacen.disponibilidad([c.clave], ahora - d)[c.clave]
             for k, d in (("24 h", 86400), ("7 días", 7 * 86400), ("30 días", 30 * 86400))}
@@ -313,9 +673,10 @@ def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
         if resumen:
             datos += [dato("Respuesta media", ms(resumen["media"])),
                       dato("p95", ms(resumen["p95"])), dato("Máxima", ms(resumen["max"]))]
-        grafica = graficos.grafica_latencia(
-            v.almacen.latencias(c.clave, ahora - segundos), formato_hora,
-            f"hace {PERIODOS[periodo][0]}")
+        grafica = (f'<h4 class="subtitulo">Tiempo de respuesta ({e(ultimos(periodo).lower())})</h4>'
+                   + graficos.grafica_latencia(
+                       v.almacen.latencias(c.clave, ahora - segundos), formato_hora,
+                       f"hace {PERIODOS[periodo][0]}"))
 
     tecnico = ""
     acciones = ""
@@ -330,6 +691,12 @@ def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
             tecnico += ('<details><summary>Últimos fallos</summary><ul class="fallos">'
                         + "".join(f"<li>{fecha_hora(ts)} · {e(d)}</li>" for ts, d in fallos)
                         + "</ul></details>")
+        ordenes = explicar(c, "").ordenes
+        if ordenes:
+            tecnico += ('<details><summary>Para investigar en el servidor</summary>'
+                        '<p class="suave">Órdenes para ver el estado y los registros:</p>'
+                        + "".join(f"<pre><code>{e(o)}</code></pre>" for o in ordenes)
+                        + "</details>")
         acciones = (f'<div class="acciones mini">'
                     f'<a class="boton secundario" href="{url_comprobacion(c)}/editar">Editar</a>'
                     + boton_post(v, f"{url_comprobacion(c)}/alternar",
@@ -339,7 +706,8 @@ def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
     return f"""<article class="comprobacion {estado}">
 <div class="tarjeta-cabeza"><div><h3>{e(c.nombre)}</h3><p class="suave">{e(tipo.titulo)}</p></div>
 {pastilla(estado)}</div>
-{linea}<div class="datos fila">{"".join(datos)}</div>
+{linea}<p class="que">{e(que_se_comprueba(c, v.config.general))}</p>
+{caja_explicacion(v, c, estado)}<div class="datos fila">{"".join(datos)}</div>
 {grafica}{tecnico}{acciones}</article>"""
 
 

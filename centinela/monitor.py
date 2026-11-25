@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from typing import Callable
 
 from . import tipos
 from .almacen import GLOBAL, Almacen
@@ -27,13 +28,24 @@ class Seguimiento:
     desde: float = 0.0          # último cambio entre «ok» y «fallo»
     primer_fallo: float = 0.0   # inicio de la racha de fallos actual
     comprobado: float = 0.0
+    # Falla, pero el servidor se acaba de encender: se le da tiempo a arrancar.
+    arrancando: bool = False
 
 
 class Monitor:
-    def __init__(self, rutas: Rutas, almacen: Almacen, ejecutar=tipos.ejecutar):
+    def __init__(self, rutas: Rutas, almacen: Almacen, ejecutar=tipos.ejecutar,
+                 arranque: Callable[[], float | None] | None = None):
+        """`arranque` dice cuándo se encendió el servidor (ver `sistema.arranque`).
+
+        Sin él no hay periodo de gracia tras encender el servidor, ni se
+        registra el arranque para explicar los huecos del historial.
+        """
         self.rutas = rutas
         self.almacen = almacen
         self._ejecutar = ejecutar
+        self._arranque = arranque
+        self.iniciado = time.time()
+        self.duracion_ronda: float | None = None
         self._cerrojo = threading.Lock()
         self._despertar = threading.Event()
         self._firma = self._firma_config()
@@ -44,6 +56,10 @@ class Monitor:
         self._seguimiento: dict[str, Seguimiento] = {}
         self._recuperar_incidentes()
         self._avisar_errores(self.config)
+        if arranque is not None:
+            servidor = arranque()
+            self.almacen.registrar_arranque(int(self.iniciado),
+                                            None if servidor is None else int(servidor))
 
     # --- configuración -----------------------------------------------------
 
@@ -116,7 +132,17 @@ class Monitor:
 
     # --- rondas ------------------------------------------------------------
 
+    def arranque_servidor(self) -> float | None:
+        return self._arranque() if self._arranque else None
+
+    def en_gracia(self, ahora: float | None = None) -> bool:
+        """El servidor se acaba de encender y los servicios aún pueden estar arrancando."""
+        arranque = self.arranque_servidor()
+        ahora = time.time() if ahora is None else ahora
+        return arranque is not None and ahora - arranque < self.config.general.gracia_arranque
+
     def ronda(self) -> None:
+        inicio = time.monotonic()
         config = self.config
         g = config.general
         vigiladas = config.vigiladas()
@@ -130,33 +156,41 @@ class Monitor:
 
         ahora = time.time()
         ts = int(ahora)
+        gracia = self.en_gracia(ahora)
+        # Durante la gracia, lo que falla aún está arrancando: no cuenta como caída.
+        cuentan = {k: r for k, r in resultados.items() if r.ok or not gracia}
         filas: list[tuple[str, bool, int | None, str]] = []
         for c in vigiladas:
-            r = resultados[c.clave]
+            r = cuentan.get(c.clave)
+            if r is None:
+                continue
             ms = r.ms if r.ok and tipos.TIPOS[c.tipo].mide_latencia else None
             filas.append((c.clave, r.ok, ms, r.detalle))
         for app in config.apps:
-            if app.vigiladas:
-                filas.append((app.id, all(resultados[c.clave].ok for c in app.vigiladas), None, ""))
-        if vigiladas:
-            filas.append((GLOBAL, all(r.ok for r in resultados.values()), None, ""))
+            propias = [cuentan[c.clave].ok for c in app.vigiladas if c.clave in cuentan]
+            if propias:
+                filas.append((app.id, all(propias), None, ""))
+        if cuentan:
+            filas.append((GLOBAL, all(r.ok for r in cuentan.values()), None, ""))
         self.almacen.registrar(ts, filas)
 
         with self._cerrojo:
             for c in vigiladas:
-                self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora)
+                self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora, gracia)
             # Lo que ya no se vigila (borrado o desactivado) cierra su incidente
             # y pierde el seguimiento: al reactivarlo empieza de cero.
             for clave in set(self._seguimiento) - set(resultados):
                 if self._seguimiento.pop(clave).en_fallo:
                     self.almacen.cerrar_incidente(clave, ts)
             self.ultima_ronda = ahora
+            self.duracion_ronda = time.monotonic() - inicio
 
         if ahora - self._ultima_purga > 3600:
             self.almacen.purgar(ts)
             self._ultima_purga = ahora
 
-    def _actualizar(self, c: Comprobacion, r: Resultado, umbral: int, ahora: float) -> None:
+    def _actualizar(self, c: Comprobacion, r: Resultado, umbral: int, ahora: float,
+                    gracia: bool = False) -> None:
         s = self._seguimiento.get(c.clave)
         if s is None:
             # Tras un reinicio, «funciona desde» sigue contando desde el último
@@ -165,6 +199,14 @@ class Monitor:
             s = self._seguimiento[c.clave] = Seguimiento(r, desde=desde or ahora)
         s.resultado = r
         s.comprobado = ahora
+        if gracia and not r.ok and not s.en_fallo:
+            if not s.arrancando:
+                s.arrancando, s.desde = True, ahora
+            s.fallos_seguidos = 0
+            return
+        if s.arrancando:
+            # Ya ha arrancado (o se acabó la gracia): se empieza a contar desde aquí.
+            s.arrancando, s.desde = False, ahora
         if r.ok:
             s.fallos_seguidos = 0
         else:
@@ -212,6 +254,8 @@ class Monitor:
         s = self.seguimiento(c.clave)
         if s is None or not s.comprobado:
             return "pendiente"
+        if s.arrancando:
+            return "arrancando"
         return "fallo" if s.en_fallo else "ok"
 
     def estado_app(self, app) -> str:
@@ -220,9 +264,10 @@ class Monitor:
         estados = {self.estado_comprobacion(c) for c in app.vigiladas}
         if not estados:
             return "vacia"
-        if "fallo" in estados:
-            return "fallo"
-        return "pendiente" if "pendiente" in estados else "ok"
+        for estado in ("fallo", "arrancando", "pendiente"):
+            if estado in estados:
+                return estado
+        return "ok"
 
     def instantanea(self) -> dict:
         """Estado listo para publicar en /estado. `estado` es «ok» o «fallo»."""

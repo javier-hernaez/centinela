@@ -5,6 +5,9 @@
 - `horas`: agregados por hora (total, correctos, latencia). Se guardan algo
   más de un año, para la disponibilidad a 30/90 días.
 - `incidentes`: periodos en los que algo se ha dado por caído.
+- `arranques`: cada vez que arranca Centinela, y cuándo se encendió el
+  servidor en ese momento. Sirve para explicar los huecos del historial:
+  si el servidor se reinició en medio, estuvo apagado.
 
 Las claves son las de las comprobaciones (`app/comprobación`); además, cada
 ronda guarda una fila por app (`app`, correcta si lo están todas sus
@@ -53,6 +56,11 @@ CREATE TABLE IF NOT EXISTS incidentes (
     detalle TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS incidentes_clave_inicio ON incidentes (clave, inicio);
+
+CREATE TABLE IF NOT EXISTS arranques (
+    inicio   INTEGER PRIMARY KEY,   -- cuándo arrancó Centinela
+    servidor INTEGER                -- cuándo se había encendido el servidor
+);
 """
 
 
@@ -67,6 +75,21 @@ class Incidente:
     @property
     def duracion(self) -> int:
         return (self.fin or int(time.time())) - self.inicio
+
+
+@dataclass(frozen=True)
+class Parada:
+    """Hueco en el historial: nadie comprobó nada entre `inicio` y `fin`."""
+
+    inicio: int
+    fin: int
+    # apagado: el servidor se apagó o se reinició · centinela: el servidor
+    # siguió encendido y lo que se paró fue Centinela · desconocida
+    causa: str
+
+    @property
+    def duracion(self) -> int:
+        return self.fin - self.inicio
 
 
 class Almacen:
@@ -127,11 +150,17 @@ class Almacen:
             "SELECT id, clave, inicio, fin, detalle FROM incidentes WHERE fin IS NULL")
         return {f[1]: Incidente(*f) for f in filas}
 
+    def registrar_arranque(self, inicio: int, servidor: int | None) -> None:
+        with self._cerrojo:
+            self._db.execute("INSERT OR REPLACE INTO arranques (inicio, servidor) VALUES (?, ?)",
+                             (inicio, servidor))
+
     def purgar(self, ahora: int) -> None:
         with self._cerrojo:
             self._db.execute("DELETE FROM muestras WHERE ts < ?", (ahora - RETENCION_MUESTRAS,))
             self._db.execute("DELETE FROM horas WHERE hora < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM incidentes WHERE fin < ?", (ahora - RETENCION_HORAS,))
+            self._db.execute("DELETE FROM arranques WHERE inicio < ?", (ahora - RETENCION_HORAS,))
 
     # --- lectura -----------------------------------------------------------
 
@@ -176,6 +205,34 @@ class Almacen:
             resultado[clave] = serie
         return resultado
 
+    def por_horas(self, claves: list[str], tramos: int, horas: int = 1,
+                  ahora: int | None = None) -> dict[str, list[tuple[int, float | None]]]:
+        """Disponibilidad en `tramos` tramos de `horas` horas; el último incluye la hora actual.
+
+        Devuelve, por clave, (inicio del tramo, disponibilidad o None si no hay datos).
+        """
+        ahora = int(time.time()) if ahora is None else ahora
+        paso = horas * 3600
+        fin = ahora - ahora % 3600 + 3600
+        desde = fin - tramos * paso
+        acumulado: dict[str, dict[int, list[int]]] = {c: {} for c in claves}
+        if claves:
+            marcas = ",".join("?" * len(claves))
+            filas = self._consulta(
+                f"SELECT clave, (hora - ?) / ?, SUM(ok), SUM(total) FROM horas "  # nosemgrep: solo «?»
+                f"WHERE clave IN ({marcas}) AND hora >= ? AND hora < ? GROUP BY 1, 2",
+                (desde, paso, *claves, desde, fin))
+            for clave, i, ok, total in filas:
+                acumulado[clave][int(i)] = [ok, total]
+        resultado = {}
+        for clave in claves:
+            serie = []
+            for i in range(tramos):
+                ok, total = acumulado[clave].get(i, (0, 0))
+                serie.append((desde + i * paso, ok / total if total else None))
+            resultado[clave] = serie
+        return resultado
+
     def latencias(self, clave: str, desde: int, puntos: int = 96
                   ) -> list[tuple[int, float | None]]:
         """Latencia media en `puntos` tramos iguales desde `desde` hasta ahora."""
@@ -209,19 +266,53 @@ class Almacen:
             "max": valores[-1],
         }
 
-    def incidentes(self, claves: list[str] | None = None, limite: int = 20) -> list[Incidente]:
+    def incidentes(self, claves: list[str] | None = None, limite: int = 20,
+                   solo_abiertos: bool = False) -> list[Incidente]:
+        abiertos = " AND fin IS NULL" if solo_abiertos else ""
         if claves is None:
             filas = self._consulta(
-                "SELECT id, clave, inicio, fin, detalle FROM incidentes "
-                "ORDER BY inicio DESC LIMIT ?", (limite,))
+                f"SELECT id, clave, inicio, fin, detalle FROM incidentes "  # nosemgrep: texto fijo
+                f"WHERE 1{abiertos} ORDER BY inicio DESC LIMIT ?", (limite,))
         elif not claves:
             return []
         else:
             marcas = ",".join("?" * len(claves))
             filas = self._consulta(
                 f"SELECT id, clave, inicio, fin, detalle FROM incidentes "  # nosemgrep: solo «?»
-                f"WHERE clave IN ({marcas}) ORDER BY inicio DESC LIMIT ?", (*claves, limite))
+                f"WHERE clave IN ({marcas}){abiertos} ORDER BY inicio DESC LIMIT ?",
+                (*claves, limite))
         return [Incidente(*f) for f in filas]
+
+    def paradas(self, desde: int, minimo: int) -> list[Parada]:
+        """Huecos de más de `minimo` segundos entre rondas, desde `desde` (de más reciente a más antiguo).
+
+        Solo llega hasta donde se guardan las muestras (7 días).
+        """
+        filas = self._consulta(
+            "SELECT anterior, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS anterior "
+            "FROM muestras WHERE clave = ? AND ts >= ?) WHERE ts - anterior > ? "
+            "ORDER BY ts DESC", (GLOBAL, desde, minimo))
+        if not filas:
+            return []
+        arranques = self._consulta("SELECT inicio, servidor FROM arranques WHERE inicio >= ?",
+                                   (min(a for a, _ in filas),))
+        paradas = []
+        for inicio, fin in filas:
+            # El Centinela que retomó las comprobaciones arrancó dentro del hueco
+            # (o justo al final, mientras hacía su primera ronda).
+            candidatos = [srv for ini, srv in arranques if inicio < ini <= fin + 600]
+            if any(srv is not None and srv > inicio for srv in candidatos):
+                causa = "apagado"
+            elif candidatos:
+                causa = "centinela"
+            else:
+                causa = "desconocida"
+            paradas.append(Parada(inicio, fin, causa))
+        return paradas
+
+    def primera_ronda(self) -> int | None:
+        (ts,), = self._consulta("SELECT MIN(ts) FROM muestras WHERE clave = ?", (GLOBAL,))
+        return ts
 
     def fallos_recientes(self, clave: str, limite: int = 10) -> list[tuple[int, str]]:
         return self._consulta(

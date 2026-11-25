@@ -1,0 +1,321 @@
+"""Explicaciones en lenguaje llano: qué se comprueba, qué significa un fallo y qué hacer.
+
+`explicar` traduce el detalle corto de un resultado («HTTP 502», «exited
+(código 137)»…) a una frase que entiende cualquiera, con consejos y, para
+quien administra, las órdenes con las que mirar qué pasa en el servidor.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import urllib.parse
+from dataclasses import dataclass, field
+
+from .config import Comprobacion, General
+
+# Errores de conexión que, en una comprobación de Docker, quieren decir que
+# el problema es el propio Docker y no un contenedor.
+ERRORES_DOCKER = ("sin respuesta", "conexión rechazada", "conexión cortada", "no encontrado",
+                  "permiso denegado", "la API de Docker")
+
+
+@dataclass(frozen=True)
+class Explicacion:
+    significa: str
+    hacer: list[str] = field(default_factory=list)
+    # Órdenes para investigar en el servidor (solo para quien administra).
+    ordenes: list[str] = field(default_factory=list)
+
+
+def es_local(url_o_host: str) -> bool:
+    """La dirección apunta al propio servidor (no sale a internet)."""
+    host = urllib.parse.urlsplit(url_o_host).hostname if "://" in url_o_host else url_o_host
+    host = (host or "").lower()
+    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
+
+
+def es_publica(c: Comprobacion) -> bool:
+    return c.tipo == "http" and not es_local(c.opciones.get("url", ""))
+
+
+# --- qué se comprueba ----------------------------------------------------------
+
+def que_se_comprueba(c: Comprobacion, g: General) -> str:
+    o = c.opciones
+    cada = f"cada {g.intervalo:g} s"
+    if c.tipo == "http":
+        codigos = o.get("estado_esperado")
+        esperado = (f"con el código {', '.join(map(str, codigos))}" if codigos
+                    else "con un código 2xx o 3xx")
+        texto = (f"Centinela abre esta página {cada} y la da por buena si contesta {esperado} "
+                 f"en menos de {g.tiempo_maximo:g} s")
+        if o.get("contiene"):
+            texto += " y contiene el texto esperado"
+        texto += ". "
+        if es_local(o.get("url", "")):
+            texto += ("Es una dirección interna del servidor: prueba la app directamente, sin "
+                      "pasar por internet.")
+        else:
+            texto += ("Es una dirección pública: la petición sale a internet y vuelve, así que "
+                      "también prueba el dominio, el certificado y el túnel o proxy.")
+        return texto
+    if c.tipo == "docker":
+        if o.get("proyecto"):
+            return (f"Centinela pregunta a Docker {cada} por todos los contenedores del proyecto "
+                    "y comprueba que estén en marcha y, si tienen healthcheck, sanos.")
+        return (f"Centinela pregunta a Docker {cada} por este contenedor y comprueba que esté en "
+                "marcha y, si tiene healthcheck, sano.")
+    if c.tipo == "tcp":
+        return (f"Centinela intenta conectarse al puerto {cada}. Si acepta la conexión, hay algo "
+                "escuchando; no comprueba que responda bien, solo que está en marcha.")
+    if c.tipo == "systemd":
+        return f"Centinela pregunta a systemd {cada} si este servicio está activo."
+    return ""
+
+
+def cuando_se_da_por_caida(g: General) -> str:
+    n = g.fallos_para_alerta
+    if n == 1:
+        return "Se da por caída en cuanto falla una vez."
+    return (f"Se da por caída cuando falla {n} veces seguidas (unos {n * g.intervalo:g} s): "
+            "así un fallo suelto no da una falsa alarma.")
+
+
+# --- qué significa un fallo ----------------------------------------------------
+
+def explicar(c: Comprobacion, detalle: str) -> Explicacion:
+    base = {"http": _http, "tcp": _tcp, "docker": _docker, "systemd": _systemd}.get(c.tipo)
+    e = base(detalle) if base else None
+    if e is None:
+        e = Explicacion(f"La comprobación ha fallado con este mensaje: «{detalle}».")
+    return Explicacion(e.significa, e.hacer, _ordenes(c))
+
+
+def _conexion(detalle: str) -> Explicacion | None:
+    """Errores de red comunes a HTTP y TCP."""
+    if detalle.startswith("conexión rechazada"):
+        return Explicacion(
+            "Nada está escuchando en esa dirección y puerto: la app está parada, se ha caído "
+            "o todavía está arrancando.",
+            ["Comprueba que la app (o su contenedor) esté en marcha.",
+             "Si acaba de reiniciarse, espera un minuto: puede estar arrancando."])
+    if detalle.startswith("sin respuesta"):
+        return Explicacion(
+            "No ha contestado a tiempo: la app está colgada, saturada, o la red va muy lenta.",
+            ["Mira si el servidor va justo de CPU o de memoria (widget «Servidor»).",
+             "Revisa los registros de la app: puede estar bloqueada esperando a otra cosa."])
+    if detalle.startswith("conexión cortada"):
+        return Explicacion(
+            "La conexión se cortó a mitad: la app se reinició o se cerró mientras respondía.",
+            ["Si se repite, revisa los registros de la app por si se está reiniciando."])
+    if detalle.startswith("no se resuelve el nombre"):
+        return Explicacion(
+            "No se ha podido traducir el dominio a una dirección (DNS): el servidor no tiene "
+            "internet, el DNS falla o el dominio ya no apunta a ningún sitio.",
+            ["Comprueba que el servidor tenga conexión a internet.",
+             "Revisa que el dominio no haya caducado y que sus registros DNS sigan ahí."])
+    if detalle.startswith("permiso denegado"):
+        return Explicacion("El sistema no deja a Centinela conectarse a esa dirección.")
+    return None
+
+
+def _http(detalle: str) -> Explicacion | None:
+    e = _conexion(detalle)
+    if e:
+        return e
+    if detalle.startswith("certificado TLS no válido"):
+        return Explicacion(
+            "El certificado HTTPS no es válido: ha caducado, no corresponde a este dominio o no "
+            "lo firma una autoridad reconocida. Los navegadores enseñarán un aviso de seguridad.",
+            ["Renueva el certificado o revisa la configuración HTTPS del proxy."])
+    if detalle.startswith("error TLS"):
+        return Explicacion(
+            "Ha fallado la conexión segura (HTTPS) antes de llegar a la página.",
+            ["Revisa la configuración HTTPS del proxy o del túnel."])
+    m = re.match(r"HTTP (\d{3})(.*)", detalle)
+    if not m:
+        return None
+    codigo, resto = int(m.group(1)), m.group(2)
+    if "falta el texto esperado" in resto:
+        return Explicacion(
+            f"La página responde (código {codigo}), pero no contiene el texto que debería: puede "
+            "estar enseñando una página de error o de mantenimiento.",
+            ["Abre la página en el navegador y mira qué enseña."])
+    textos = {
+        502: ("El proxy o túnel que hay delante (Cloudflare, nginx…) funciona, pero no consigue "
+              "hablar con la app que hay detrás. Casi siempre quiere decir que la app está parada.",
+              ["Comprueba que la app y sus contenedores estén en marcha.",
+               "Si la comprobación interna de la app funciona, revisa a dónde apunta el proxy."]),
+        503: ("La app (o el proxy) dice que ahora no puede atender: está arrancando, en "
+              "mantenimiento o sobrecargada.",
+              ["Si dura más de unos minutos, revisa los registros de la app."]),
+        504: ("El proxy esperó a la app y se cansó de esperar: la app está colgada o tarda "
+              "demasiado en contestar.",
+              ["Revisa la carga del servidor y los registros de la app."]),
+        530: ("Error de Cloudflare: no consigue llegar al servidor. Normalmente el túnel "
+              "(cloudflared) está parado o desconectado, o el servidor se ha quedado sin internet.",
+              ["Comprueba el servicio del túnel y la conexión a internet del servidor."]),
+        500: ("La app está en marcha, pero ha fallado al atender la petición (error interno): "
+              "base de datos, configuración, un fallo en el código…",
+              ["El motivo exacto está en los registros de la app."]),
+        404: ("La página no existe: la dirección vigilada está mal o la app ha cambiado sus rutas.",
+              ["Abre la dirección en el navegador y corrígela si ha cambiado."]),
+        429: ("La app está rechazando peticiones por recibir demasiadas.",
+              ["Si es por Centinela, aumenta el intervalo entre comprobaciones."]),
+    }
+    if codigo in textos:
+        significa, hacer = textos[codigo]
+        return Explicacion(significa, hacer)
+    if codigo in (401, 403):
+        return Explicacion(
+            f"La página pide identificarse o deniega el acceso (código {codigo}).",
+            ["Si es lo normal, añade este código a «Códigos esperados» al editar la comprobación."])
+    if 520 <= codigo <= 527:
+        return Explicacion(
+            f"Error de Cloudflare ({codigo}): algo falla entre Cloudflare y el servidor "
+            "(la app se corta, responde mal o hay un problema de HTTPS en el origen).",
+            ["Comprueba que la app funcione desde dentro del servidor."])
+    if codigo >= 500:
+        return Explicacion(f"Error del servidor (código {codigo}): la app o el proxy han fallado.")
+    if codigo >= 400:
+        return Explicacion(
+            f"La petición ha sido rechazada (código {codigo}).",
+            ["Si es lo normal, añade este código a «Códigos esperados»."])
+    return Explicacion(
+        f"La página responde con el código {codigo}, que no está entre los esperados.",
+        ["Si es lo normal, añádelo a «Códigos esperados»."])
+
+
+def _tcp(detalle: str) -> Explicacion | None:
+    return _conexion(detalle)
+
+
+def _docker(detalle: str) -> Explicacion | None:
+    if detalle.startswith(ERRORES_DOCKER):
+        if detalle.startswith("permiso denegado"):
+            return Explicacion(
+                "Centinela no tiene permiso para hablar con Docker.",
+                ["Añade el usuario que ejecuta Centinela al grupo «docker» y reinícialo."])
+        if detalle.startswith("no encontrado"):
+            return Explicacion(
+                "No existe el socket de Docker: Docker no está instalado o no está en marcha.",
+                ["Comprueba que el servicio de Docker esté activo."])
+        return Explicacion(
+            "Docker no contesta: el servicio de Docker está parado, arrancando o muy cargado. "
+            "Si fallan a la vez todas las comprobaciones de contenedores, el problema es Docker, "
+            "no las apps.",
+            ["Comprueba que el servicio de Docker esté activo."])
+    if detalle == "el contenedor no existe":
+        return Explicacion(
+            "Docker no tiene ningún contenedor con ese nombre: se ha borrado, o se ha vuelto a "
+            "crear con otro nombre.",
+            ["Si se renombró, actualiza el nombre en la comprobación."])
+    if detalle == "no hay contenedores del proyecto":
+        return Explicacion(
+            "No hay ningún contenedor de ese proyecto de Compose: el proyecto está bajado "
+            "(docker compose down) o se llama de otra forma.",
+            ["Levántalo con «docker compose up -d» en la carpeta de la app."])
+    # «servicio: problema; otro: problema» (proyecto) o «problema» (contenedor).
+    partes = [p.partition(": ") for p in detalle.split("; ")]
+    if all(sep for _, sep, _ in partes):
+        nombres = [n for n, _, _ in partes]
+        problema = partes[0][2]
+        prefijo = (f"El servicio «{nombres[0]}»" if len(nombres) == 1
+                   else f"Los servicios {', '.join(f'«{n}»' for n in nombres)} tienen problemas. «{nombres[0]}»")
+    else:
+        problema, prefijo = detalle, "El contenedor"
+    e = _contenedor(problema)
+    if e is None:
+        return None
+    return Explicacion(f"{prefijo} {e.significa}", e.hacer)
+
+
+def _contenedor(problema: str) -> Explicacion | None:
+    """Explicación de `tipos.docker.evaluar_contenedor`, sin sujeto («… está parado»)."""
+    logs = "Mira sus registros: el error suele estar en las últimas líneas."
+    if problema == "reiniciándose en bucle":
+        return Explicacion(
+            "arranca, falla y Docker lo vuelve a arrancar una y otra vez. Casi siempre es un "
+            "error de la app al arrancar: configuración, una variable de entorno, una base de "
+            "datos que no está…", [logs])
+    m = re.match(r"exited \(código (-?\d+)\)", problema)
+    if m:
+        codigo = int(m.group(1))
+        motivo = {
+            0: "terminó sin error: alguien lo paró o su proceso acabó por sí solo.",
+            137: ("fue matado a la fuerza (código 137): o el servidor se quedó sin memoria y el "
+                  "sistema lo eliminó, o alguien lo paró de golpe."),
+            143: "se paró con una orden normal de parada (código 143), por ejemplo docker stop.",
+            139: "se cerró por un fallo grave del programa (código 139, violación de segmento).",
+        }.get(codigo, f"se paró por un error de la app (código {codigo}).")
+        hacer = [logs]
+        if codigo == 137:
+            hacer.insert(0, "Mira la memoria del servidor (widget «Servidor»).")
+        hacer.append("Vuelve a levantarlo con «docker compose up -d».")
+        return Explicacion(f"está parado: {motivo}", hacer)
+    if problema == "created":
+        return Explicacion("está creado pero nunca se ha llegado a arrancar.",
+                           ["Arráncalo con «docker compose up -d»."])
+    if problema == "paused":
+        return Explicacion("está en pausa.", ["Reanúdalo con «docker unpause»."])
+    if problema == "arrancando":
+        return Explicacion(
+            "está en marcha, pero su comprobación de salud (healthcheck) todavía no ha dado el "
+            "visto bueno: está arrancando.",
+            ["Si tarda más de unos minutos, mira sus registros."])
+    if problema.startswith("en marcha pero"):
+        return Explicacion(
+            "está en marcha, pero su propia comprobación de salud (healthcheck) falla: la app "
+            "está viva pero no funciona bien.", [logs])
+    if problema in ("dead", "removing"):
+        return Explicacion("está muerto o se está borrando.", [logs])
+    return None
+
+
+def _systemd(detalle: str) -> Explicacion | None:
+    estados = {
+        "unidad failed": ("El servicio se ha parado por un error. Si ya ha agotado los "
+                          "reintentos, systemd no lo volverá a arrancar solo.",
+                          ["Mira el registro del servicio para ver el error.",
+                           "Arréglalo y reinícialo con systemctl restart."]),
+        "unidad inactive": ("El servicio está parado: no se ha arrancado, o alguien lo paró.",
+                            ["Arráncalo con systemctl start y, para que arranque solo al "
+                             "encender el servidor, systemctl enable."]),
+        "unidad activating": ("El servicio está arrancando, o reintentando arrancar tras un fallo.",
+                              ["Si no termina de arrancar, mira su registro."]),
+        "unidad deactivating": ("El servicio se está parando.", []),
+        "unidad reloading": ("El servicio está recargando su configuración.", []),
+        "la unidad no existe": ("systemd no conoce ese servicio: el nombre está mal, o no está "
+                                "instalado.",
+                                ["Revisa el nombre de la unidad en la comprobación."]),
+        "systemd no está disponible en este equipo": (
+            "Este equipo no usa systemd, así que no se pueden vigilar sus servicios.", []),
+    }
+    if detalle in estados:
+        significa, hacer = estados[detalle]
+        return Explicacion(significa, hacer)
+    return None
+
+
+# --- órdenes para investigar -----------------------------------------------------
+
+def _ordenes(c: Comprobacion) -> list[str]:
+    o = c.opciones
+    q = shlex.quote
+    if c.tipo == "docker":
+        if o.get("proyecto"):
+            p = q(o["proyecto"])
+            return [f"docker compose -p {p} ps -a", f"docker compose -p {p} logs --tail 50"]
+        n = q(o["contenedor"])
+        return [f"docker ps -a --filter name={n}", f"docker logs --tail 50 {n}"]
+    if c.tipo == "systemd":
+        u = q(o["unidad"])
+        if o.get("usuario"):
+            return [f"systemctl --user status {u}", f"journalctl --user-unit {u} -n 50"]
+        return [f"systemctl status {u}", f"journalctl -u {u} -n 50"]
+    if c.tipo == "http":
+        return [f"curl -sS -o /dev/null -w '%{{http_code}} en %{{time_total}} s\\n' {q(o['url'])}"]
+    if c.tipo == "tcp":
+        return [f"ss -ltnp | grep ':{o['puerto']} '"]
+    return []

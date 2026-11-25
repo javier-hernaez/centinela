@@ -74,7 +74,8 @@ escuchar = "127.0.0.1:8020"   # host:puerto del panel y de /estado
 intervalo = 30                # segundos entre rondas de comprobaciones
 fallos_para_alerta = 2        # rondas seguidas fallando para dar algo por caído
 tiempo_maximo = 5             # segundos de espera por comprobación
-panel_publico = true          # false: el panel pide clave (/estado sigue abierto)
+gracia_arranque = 180         # segundos tras encender el servidor sin abrir incidentes
+panel_publico = false         # true: cualquiera ve el panel (para editar hace falta clave)
 # docker = "/var/run/docker.sock"
 # grupos = ["Aplicaciones", "Webs", "Infraestructura"]   # orden en el panel
 """
@@ -122,7 +123,10 @@ class General:
     intervalo: float = 30.0
     fallos_para_alerta: int = 2
     tiempo_maximo: float = 5.0
-    panel_publico: bool = True
+    # Al encender el servidor, Centinela arranca antes que Docker y las apps:
+    # durante este tiempo lo que falla se muestra «arrancando» y no abre incidentes.
+    gracia_arranque: float = 180.0
+    panel_publico: bool = False
     docker: str = "/var/run/docker.sock"
     grupos: tuple[str, ...] = ("Aplicaciones", "Webs", "Infraestructura")
 
@@ -151,7 +155,7 @@ class Config:
 # --- Lectura ---------------------------------------------------------------
 
 CLAVES_GENERAL = {"escuchar", "intervalo", "fallos_para_alerta", "tiempo_maximo",
-                  "panel_publico", "docker", "grupos"}
+                  "gracia_arranque", "panel_publico", "docker", "grupos"}
 CLAVES_APP = {"nombre", "grupo", "descripcion", "activa", "comprobacion"}
 CLAVES_COMPROBACION = {"tipo", "nombre", "activa"}
 ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -199,7 +203,8 @@ def interpretar_general(datos: dict) -> General:
         intervalo=intervalo,
         fallos_para_alerta=int(_numero(g, "fallos_para_alerta", 2, minimo=1)),
         tiempo_maximo=tiempo,
-        panel_publico=_booleano(g, "panel_publico", True, "[general]"),
+        gracia_arranque=_numero(g, "gracia_arranque", 180, minimo=0),
+        panel_publico=_booleano(g, "panel_publico", False, "[general]"),
         docker=str(g.get("docker", "/var/run/docker.sock")),
         grupos=tuple(grupos),
     )

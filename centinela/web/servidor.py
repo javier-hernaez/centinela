@@ -23,10 +23,15 @@ log = logging.getLogger("centinela")
 COOKIE = "centinela"
 LIMITE_FORMULARIO = 64 * 1024
 ESTATICOS = Path(__file__).parent / "estaticos"
-TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-SIEMPRE_ABIERTAS = {"/estado", "/entrar", "/estilos.css", "/icono.svg"}
-CSP = ("default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
-       "frame-ancestors 'none'; base-uri 'none'")
+TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+                   ".png": "image/png", ".webmanifest": "application/manifest+json"}
+# Los estáticos van sin sesión: el navegador pide el manifiesto y los iconos
+# de la pantalla de inicio sin enviar la cookie.
+ESTATICOS_PUBLICOS = ("estilos.css", "icono.svg", "icono-180.png", "icono-192.png",
+                      "icono-512.png", "manifest.webmanifest")
+SIEMPRE_ABIERTAS = {"/estado", "/entrar", *(f"/{n}" for n in ESTATICOS_PUBLICOS)}
+CSP = ("default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
+       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
 
 class Respuesta(Exception):
@@ -181,11 +186,14 @@ def _rutas():
     @r("GET", r"/estado")
     def estado(h):
         datos = h.vista.monitor.instantanea()
+        if not (h.admin or h.vista.config.general.panel_publico):
+            # Sin sesión y con el panel privado, solo el veredicto: nada de qué se vigila.
+            datos = {k: datos[k] for k in ("estado", "ultima_ronda")}
         raise Respuesta(200 if datos["estado"] == "ok" else 503,
                         json.dumps(datos, ensure_ascii=False, indent=2),
                         tipo="application/json; charset=utf-8")
 
-    @r("GET", r"/(estilos\.css|icono\.svg)")
+    @r("GET", "/(" + "|".join(re.escape(n) for n in ESTATICOS_PUBLICOS) + ")")
     def estatico(h, nombre):
         ruta = ESTATICOS / nombre
         raise Respuesta(200, ruta.read_bytes(), {"Cache-Control": "public, max-age=86400"},
@@ -194,6 +202,10 @@ def _rutas():
     @r("GET", r"/")
     def panel(h):
         raise Respuesta(200, vistas.panel(h.vista))
+
+    @r("GET", r"/servidor")
+    def servidor(h):
+        raise Respuesta(200, vistas.servidor(h.vista))
 
     @r("GET", r"/incidentes")
     def incidentes(h):

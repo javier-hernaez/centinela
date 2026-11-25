@@ -123,6 +123,32 @@ class TestMonitor(ConInstancia):
         self.assertEqual(self.m.config.general.intervalo, 30)
         self.assertIn("centinela.toml no aplicado", self.m.avisos()[0])
 
+    def test_al_encender_el_servidor_se_da_tiempo_a_arrancar(self):
+        encendido = [time.time() - 10]
+        m = Monitor(self.rutas, self.almacen, ejecutar=self.falso, arranque=lambda: encendido[0])
+        self.falso.fallan = {"http://web/"}
+        for _ in range(3):
+            m.ronda()
+        self.assertTrue(m.en_gracia())
+        e = m.instantanea()
+        self.assertEqual((e["estado"], e["fallan"]), ("ok", []))
+        self.assertEqual({a["nombre"]: a["estado"] for a in e["apps"]}["Web"], "arrancando")
+        self.assertEqual(self.almacen.incidentes_abiertos(), {})
+        # Lo que aún arranca no cuenta en el historial; lo demás, sí.
+        self.assertEqual(self.almacen.disponibilidad(["web/salud", "otra/tcp", "*"], 0),
+                         {"web/salud": None, "otra/tcp": 1.0, "*": 1.0})
+
+        encendido[0] -= 3600   # pasa la gracia y sigue fallando: ahora sí es una caída
+        m.ronda()
+        self.assertEqual(m.instantanea()["fallan"], [])
+        m.ronda()
+        self.assertEqual(m.instantanea()["fallan"], ["Web/salud"])
+        self.assertEqual(list(self.almacen.incidentes_abiertos()), ["web/salud"])
+
+    def test_registra_el_arranque_del_servidor(self):
+        Monitor(self.rutas, self.almacen, ejecutar=self.falso, arranque=lambda: 1_700_000_000.5)
+        self.assertEqual(self.almacen._consulta("SELECT servidor FROM arranques"), [(1_700_000_000,)])
+
     def test_rondas_caducadas_dan_fallo(self):
         self.m.ronda()
         self.m.ultima_ronda -= 3600

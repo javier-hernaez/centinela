@@ -33,7 +33,7 @@ class Cliente:
             cab["Cookie"] = self.cookie
         conexion.request(metodo, ruta, body=cuerpo, headers=cab)
         r = conexion.getresponse()
-        texto = r.read().decode()
+        texto = r.read().decode(errors="replace")  # los iconos PNG no son texto
         galleta = r.getheader("Set-Cookie")
         if galleta:
             self.cookie = galleta.split(";")[0]
@@ -56,10 +56,13 @@ class Cliente:
 
 class ConServidor(ConInstancia):
     con_clave = True
+    panel_publico = False
 
     def setUp(self):
         super().setUp()
         self.escribir_app("web", WEB)
+        if self.panel_publico:
+            self.rutas.general.write_text("[general]\npanel_publico = true\n")
         self.almacen = Almacen(self.rutas.base_de_datos)
         self.falso = Falso()
         self.monitor = Monitor(self.rutas, self.almacen, ejecutar=self.falso)
@@ -78,7 +81,41 @@ class ConServidor(ConInstancia):
         return tomllib.loads((self.rutas.apps / f"{app_id}.toml").read_text())
 
 
+class TestPrivado(ConServidor):
+    def test_sin_sesion_solo_se_ve_la_salud_y_la_entrada(self):
+        for ruta in ("/", "/incidentes", "/servidor", "/app/web", "/app/nada", "/no-existe",
+                     "/descubrir"):
+            with self.subTest(ruta):
+                codigo, _, r = self.c.get(ruta)
+                self.assertEqual((codigo, r.getheader("Location")), (303, "/entrar"))
+        for ruta in ("/estado", "/entrar", "/estilos.css", "/icono.svg", "/manifest.webmanifest",
+                     "/icono-192.png", "/icono-512.png", "/icono-180.png"):
+            with self.subTest(ruta):
+                self.assertEqual(self.c.get(ruta)[0], 200)
+        self.assertEqual(self.c.post("/", {})[0], 303)
+        self.assertNotIn('href="/incidentes"', self.c.get("/entrar")[1])
+
+    def test_estado_sin_sesion_no_cuenta_que_se_vigila(self):
+        self.falso.fallan = {"http://web/"}
+        self.monitor.ronda()
+        self.monitor.ronda()
+        codigo, texto, _ = self.c.get("/estado")
+        self.assertEqual(codigo, 503)
+        self.assertEqual(set(json.loads(texto)), {"estado", "ultima_ronda"})
+        self.c.entrar()
+        codigo, texto, _ = self.c.get("/estado")
+        self.assertEqual((codigo, json.loads(texto)["fallan"]), (503, ["Web/salud"]))
+
+    def test_con_sesion_se_ve_el_panel(self):
+        self.c.entrar()
+        for ruta in ("/", "/incidentes", "/app/web"):
+            with self.subTest(ruta):
+                self.assertEqual(self.c.get(ruta)[0], 200)
+
+
 class TestPublico(ConServidor):
+    panel_publico = True
+
     def test_estado_ok_y_fallo(self):
         codigo, texto, r = self.c.get("/estado")
         self.assertEqual(codigo, 200)
@@ -114,6 +151,70 @@ class TestPublico(ConServidor):
         self.assertEqual((codigo, r.getheader("Location")), (303, "/entrar"))
         self.assertEqual(self.c.post("/nueva-pagina", {"nombre": "x", "url": "http://x/"})[0], 403)
         self.assertFalse((self.rutas.apps / "x.toml").exists())
+
+    def test_barras_recientes_e_incidentes_en_curso(self):
+        def barras(ruta):
+            return len(re.findall(r'<rect class="(?:bien|leve|grave|sin-datos)"', self.c.get(ruta)[1]))
+
+        self.assertIn("hace 24 horas", self.c.get("/")[1])
+        self.assertEqual(barras("/"), 24)
+        self.assertEqual(barras("/app/web"), 24)
+        self.assertIn("Últimos 7 días", self.c.get("/app/web?periodo=7d")[1])
+        self.assertEqual(barras("/app/web?periodo=7d"), 42)
+        self.assertEqual(barras("/app/web?periodo=30d"), 30)
+
+        self.falso.fallan = {"http://web/"}
+        self.monitor.ronda()
+        self.monitor.ronda()
+        self.assertIn("Incidentes en curso", self.c.get("/")[1])
+        self.falso.fallan = set()
+        self.monitor.ronda()
+        for ruta in ("/", "/app/web", "/incidentes"):
+            with self.subTest(ruta):
+                texto = self.c.get(ruta)[1]
+                self.assertNotIn("Resuelto", texto)
+                self.assertNotIn("pastilla fallo\">En curso", texto)
+
+    def test_panel_explica_lo_que_pasa(self):
+        texto = self.c.get("/")[1]
+        for trozo in ("Cómo leer este panel", "Servidor y vigilancia", "Encendido desde",
+                      "Última ronda", "HTTP 200"):
+            self.assertIn(trozo, texto)
+        self.assertEqual(self.c.get("/servidor")[0], 200)
+
+        self.falso.fallan = {"http://web/"}
+        self.monitor.ronda()
+        self.assertIn("Ha fallado 1 vez", self.c.get("/")[1])
+        self.monitor.ronda()
+        texto = self.c.get("/app/web")[1]
+        self.assertIn("Qué significa", texto)
+        self.assertIn("La app está en marcha, pero ha fallado", texto)   # HTTP 500
+        # Los consejos y las órdenes para investigar son solo para quien administra.
+        self.assertNotIn("Qué puedes hacer", texto)
+        self.assertNotIn("Para investigar en el servidor", texto)
+        self.c.entrar()
+        texto = self.c.get("/app/web")[1]
+        self.assertIn("Qué puedes hacer", texto)
+        self.assertIn("curl -sS", texto)
+
+    def test_movil_pestanas_y_lo_caido_primero(self):
+        _, texto, r = self.c.get("/")
+        self.assertIn('<a href="/" aria-current="page">Panel</a>', texto)
+        self.assertIn('rel="manifest"', texto)
+        self.assertIn("manifest-src 'self'", r.getheader("Content-Security-Policy"))
+        manifiesto = json.loads(self.c.get("/manifest.webmanifest")[1])
+        self.assertEqual(manifiesto["display"], "standalone")
+
+        self.escribir_app("zzz", WEB.replace('"Web"', '"Zeta"').replace("http://web/", "http://zzz/"))
+        self.monitor.recargar()
+        self.falso.fallan = {"http://zzz/"}
+        self.monitor.ronda()
+        self.monitor.ronda()
+        texto = self.c.get("/")[1]
+        self.assertLess(texto.index('href="/app/zzz"'), texto.index('href="/app/web"'))
+        self.assertIn('class="insignia"', texto)
+        self.assertTrue(texto.split("<title>")[1].startswith("✕ 1 comprobación caída"))
+        self.assertIn("Con fallos:", self.c.get("/app/zzz")[1])
 
     def test_los_nombres_se_escapan(self):
         self.escribir_app("raro", 'nombre = "<script>alert(1)</script>"')
@@ -155,17 +256,9 @@ class TestSesion(ConServidor):
         self.assertEqual(codigo, 403)
         self.assertEqual(self.c.post("/nueva-pagina", {**datos, "csrf": token})[0], 303)
 
-    def test_panel_privado(self):
-        self.rutas.general.write_text("[general]\npanel_publico = false\n")
-        self.monitor.recargar(forzar=True)
-        self.assertEqual(self.c.get("/")[0], 303)
-        self.assertEqual(self.c.get("/estado")[0], 200)
-        self.c.entrar()
-        self.assertEqual(self.c.get("/")[0], 200)
-
-
 class TestSinClave(ConServidor):
     con_clave = False
+    panel_publico = True
 
     def test_solo_lectura(self):
         texto = self.c.get("/")[1]
@@ -257,6 +350,7 @@ class TestRendimiento(ConServidor):
         for i in range(0, 7 * 86400, 300):
             self.almacen.registrar(ahora - i, [("web/salud", True, 50, ""), ("web", True, None, ""),
                                                ("*", True, None, "")])
+        self.c.entrar()
         inicio = time.monotonic()
         self.assertEqual(self.c.get("/")[0], 200)
         self.assertEqual(self.c.get("/app/web?periodo=7d")[0], 200)

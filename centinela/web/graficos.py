@@ -8,6 +8,9 @@ from html import escape
 from .formato import porcentaje
 
 
+SIN_DATOS = "sin datos (nadie comprobaba: servidor apagado o Centinela parado)"
+
+
 def clase_disponibilidad(r: float | None) -> str:
     if r is None:
         return "sin-datos"
@@ -18,18 +21,34 @@ def clase_disponibilidad(r: float | None) -> str:
     return "grave"
 
 
-def barras_dias(serie: list[tuple[date, float | None]], etiqueta: str) -> str:
-    """Una barra por día, coloreada según la disponibilidad."""
+def barras(serie: list[tuple[str, float | None]], etiqueta: str,
+           inicio_texto: str, fin_texto: str = "ahora") -> str:
+    """Una barra por tramo (texto del tramo, disponibilidad), coloreada según esta."""
     ancho, hueco, alto = 6, 2, 30
     total = len(serie) * (ancho + hueco) - hueco
-    barras = []
-    for i, (dia, r) in enumerate(serie):
-        texto = f"{dia:%d/%m/%Y}: " + ("sin datos" if r is None else porcentaje(r))
-        barras.append(
+    rects = []
+    for i, (tramo, r) in enumerate(serie):
+        texto = f"{tramo}: " + (SIN_DATOS if r is None else porcentaje(r))
+        rects.append(
             f'<rect class="{clase_disponibilidad(r)}" x="{i * (ancho + hueco)}" y="0" '
             f'width="{ancho}" height="{alto}" rx="1.5"><title>{escape(texto)}</title></rect>')
-    return (f'<svg class="barras" viewBox="0 0 {total} {alto}" preserveAspectRatio="none" '
-            f'role="img" aria-label="{escape(etiqueta)}">{"".join(barras)}</svg>')
+    return (f'<figure class="tramos"><svg class="barras" viewBox="0 0 {total} {alto}" '
+            f'preserveAspectRatio="none" role="img" aria-label="{escape(etiqueta)}">'
+            f'{"".join(rects)}</svg><figcaption><span>{escape(inicio_texto)}</span>'
+            f'<span>{escape(fin_texto)}</span></figcaption></figure>')
+
+
+def serie_dias(serie: list[tuple[date, float | None]]) -> list[tuple[str, float | None]]:
+    return [(f"{dia:%d/%m/%Y}", r) for dia, r in serie]
+
+
+def serie_horas(serie: list[tuple[int, float | None]], horas: int
+                ) -> list[tuple[str, float | None]]:
+    resultado = []
+    for inicio, r in serie:
+        a, b = datetime.fromtimestamp(inicio), datetime.fromtimestamp(inicio + horas * 3600)
+        resultado.append((f"{a:%d/%m %H:%M}–{b:%H:%M}", r))
+    return resultado
 
 
 def grafica_latencia(serie: list[tuple[int, float | None]], formato_hora: str,

@@ -21,7 +21,7 @@ class TestGeneral(unittest.TestCase):
     def test_valores_por_defecto(self):
         g = interpretar_general({})
         self.assertEqual((g.host, g.puerto, g.fallos_para_alerta, g.panel_publico),
-                         ("127.0.0.1", 8020, 2, True))
+                         ("127.0.0.1", 8020, 2, False))
 
     def test_errores(self):
         casos = {

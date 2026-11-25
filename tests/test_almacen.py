@@ -2,7 +2,7 @@ import time
 import unittest
 from datetime import date, datetime, timedelta
 
-from centinela.almacen import RETENCION_MUESTRAS, Almacen
+from centinela.almacen import GLOBAL, RETENCION_MUESTRAS, Almacen
 
 
 class TestAlmacen(unittest.TestCase):
@@ -28,6 +28,20 @@ class TestAlmacen(unittest.TestCase):
         self.assertEqual([d for d, _ in serie], [hoy - timedelta(days=2), hoy - timedelta(days=1), hoy])
         self.assertEqual([r for _, r in serie], [None, 0.5, None])
 
+    def test_por_horas(self):
+        hora = 1_800_000_000 - 1_800_000_000 % 3600
+        ahora = hora + 1800
+        self.a.registrar(ahora, [("x", True, None, "")])               # tramo actual
+        self.a.registrar(hora - 3600 + 5, [("x", False, None, "")])    # hace una hora
+        self.a.registrar(hora - 3 * 3600, [("x", True, None, "")])     # fuera de 3 tramos
+        serie = self.a.por_horas(["x"], 3, ahora=ahora)["x"]
+        self.assertEqual([t for t, _ in serie], [hora - 7200, hora - 3600, hora])
+        self.assertEqual([r for _, r in serie], [None, 0.0, 1.0])
+        # Tramos de dos horas: el último acaba al terminar la hora actual.
+        serie = self.a.por_horas(["x"], 2, horas=2, ahora=ahora)["x"]
+        self.assertEqual(serie, [(hora - 3 * 3600, 1.0), (hora - 3600, 0.5)])
+        self.assertEqual(self.a.por_horas([], 3), {})
+
     def test_latencias_y_resumen(self):
         for i, ms in enumerate([10, 20, 30, 40, 1000]):
             self.a.registrar(self.ahora - 600 + i * 60, [("x", True, ms, "")])
@@ -47,6 +61,26 @@ class TestAlmacen(unittest.TestCase):
         [inc] = self.a.incidentes(["x/web"])
         self.assertEqual((inc.detalle, inc.duracion), ("HTTP 502", 300))
         self.assertEqual(self.a.incidentes([]), [])
+        self.a.abrir_incidente("x/api", self.ahora - 60, "HTTP 500")
+        self.assertEqual([i.clave for i in self.a.incidentes(solo_abiertos=True)], ["x/api"])
+        self.assertEqual(self.a.incidentes(["x/web"], solo_abiertos=True), [])
+
+    def test_paradas_y_su_causa(self):
+        t = 1_800_000_000
+        for ts in (t, t + 30, t + 1000, t + 1030, t + 5000, t + 5030, t + 9000):
+            self.a.registrar(ts, [(GLOBAL, True, None, "")])
+        # Tras el primer hueco, el servidor se había encendido dentro de él;
+        # tras el segundo, seguía encendido desde antes: solo se paró Centinela.
+        self.a.registrar_arranque(t + 995, t + 900)
+        self.a.registrar_arranque(t + 4990, t - 50_000)
+        paradas = self.a.paradas(t - 10, minimo=120)
+        self.assertEqual([(p.inicio, p.fin, p.causa) for p in paradas],
+                         [(t + 5030, t + 9000, "desconocida"),
+                          (t + 1030, t + 5000, "centinela"),
+                          (t + 30, t + 1000, "apagado")])
+        self.assertEqual(paradas[2].duracion, 970)
+        self.assertEqual(self.a.paradas(t + 5000, minimo=120)[0].inicio, t + 5030)
+        self.assertEqual(self.a.primera_ronda(), t)
 
     def test_fallos_recientes_y_purga(self):
         viejo = self.ahora - RETENCION_MUESTRAS - 3600

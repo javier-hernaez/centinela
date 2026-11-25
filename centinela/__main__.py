@@ -15,6 +15,7 @@ from .almacen import Almacen
 from .autenticacion import Autenticacion
 from .config import ErrorConfig, Rutas, cargar
 from .descubrimiento import candidatos_docker
+from . import sistema
 from .monitor import Monitor
 from .web.servidor import crear_servidor
 
@@ -67,7 +68,9 @@ def main(argv: list[str] | None = None) -> int:
 def servir(rutas: Rutas, almacen: Almacen | None = None, ejecutar=None,
            puerto: int | None = None) -> int:
     almacen = almacen or Almacen(rutas.base_de_datos)
-    monitor = Monitor(rutas, almacen, **({"ejecutar": ejecutar} if ejecutar else {}))
+    # La demo (con `ejecutar` simulado) no mira cuándo se encendió el servidor.
+    opciones = {"ejecutar": ejecutar} if ejecutar else {"arranque": sistema.arranque}
+    monitor = Monitor(rutas, almacen, **opciones)
     g = monitor.config.general
     servidor = crear_servidor(monitor, Autenticacion(rutas.datos), g.host,
                               g.puerto if puerto is None else puerto)
