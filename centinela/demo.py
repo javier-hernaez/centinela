@@ -68,13 +68,17 @@ PASADOS = [
     ("pagos/base de datos", 33.5, 8, "conexión rechazada"),
     ("tienda/api", 58.1, 140, "HTTP 502"),
 ]
+# Un corte de luz simulado: (hace cuántos días, duración en minutos). El
+# servidor está apagado y no hay historial, como pasaría de verdad.
+APAGON = (2.6, 190)
 
 
 def preparar() -> tuple[Rutas, Almacen, Callable]:
     base = Path(tempfile.mkdtemp(prefix="centinela-demo-"))
     rutas = Rutas(base / "config", base / "datos")
     rutas.preparar()
-    escribir_atomico(rutas.general, "[general]\nescuchar = \"127.0.0.1:8020\"\n")
+    escribir_atomico(rutas.general,
+                     "[general]\nescuchar = \"127.0.0.1:8020\"\npanel_publico = true\n")
     for app_id, datos in APPS.items():
         guardar_app(rutas, app_id, datos)
     Autenticacion(rutas.datos).fijar_clave(CLAVE_DEMO)
@@ -95,17 +99,22 @@ def _historial(almacen: Almacen) -> None:
     caidas = [(clave, ahora - int(dias * 86400), ahora - int(dias * 86400) + minutos * 60)
               for clave, dias, minutos, _ in PASADOS]
     inicio_caida_actual = ahora - 7 * 60
+    apagado_desde = ahora - int(APAGON[0] * 86400)
+    apagado_hasta = apagado_desde + APAGON[1] * 60
 
     def falla(clave: str, ts: int) -> bool:
         if clave == CAIDA_AHORA and ts >= inicio_caida_actual:
             return True
         return any(c == clave and ini <= ts < fin for c, ini, fin in caidas)
 
-    # Cada 15 min hasta hace 7 días y cada 5 min después: suficiente para las
-    # gráficas sin generar cientos de miles de filas.
+    # Cada 15 min hasta hace 7 días y cada 100 s después: suficiente para las
+    # gráficas sin generar cientos de miles de filas, y lo bastante seguido
+    # como para que los huecos no parezcan paradas.
     instantes = list(range(ahora - 90 * 86400, ahora - 7 * 86400, 900))
-    instantes += list(range(ahora - 7 * 86400, ahora, 300))
+    instantes += list(range(ahora - 7 * 86400, ahora, 100))
     for ts in instantes:
+        if apagado_desde <= ts < apagado_hasta:
+            continue
         filas = []
         hora_del_dia = time.localtime(ts).tm_hour
         carga = 1.0 + 0.35 * (9 <= hora_del_dia <= 22)  # más lento en horas de uso
@@ -127,6 +136,8 @@ def _historial(almacen: Almacen) -> None:
         almacen.abrir_incidente(clave, ini, detalle)
         almacen.cerrar_incidente(clave, fin)
     almacen.abrir_incidente(CAIDA_AHORA, inicio_caida_actual, "HTTP 502")
+    # Al volver la luz, el servidor arranca y Centinela con él.
+    almacen.registrar_arranque(apagado_hasta + 20, apagado_hasta - 40)
 
 
 def _simular(tipo: str, opciones: dict, ctx: Contexto) -> Resultado:

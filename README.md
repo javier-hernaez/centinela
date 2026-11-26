@@ -12,11 +12,26 @@ todo en un único endpoint, `/estado`, que responde **200** si todo funciona y
   posterior). No hay nada que instalar ni que mantener actualizado.
 - **Modular**: cada app es un fichero TOML y cada tipo de comprobación es un
   módulo. Añadir una app es crear un fichero o rellenar un formulario.
+- **De un vistazo**: cada app es una tarjeta con sus servicios uno por línea
+  (✓ funciona, ! ha fallado una vez, ✕ caída) y lo que falla sale primero.
+- **Explica lo que pasa**: qué comprueba cada servicio, qué significa cada error
+  («HTTP 502», «exited (código 137)», «unidad failed»…), qué hacer y, para quien
+  administra, las órdenes con las que investigarlo en el servidor. Si muchos
+  fallos tienen una causa común (Docker no responde, no se llega desde
+  internet, disco lleno…), lo dice una vez.
+- **Sabe que vive en el mismo servidor**: enseña cómo está la máquina (encendida
+  desde, CPU, memoria, disco, temperatura), cuándo ha estado apagada y qué parte
+  del tiempo se ha vigilado de verdad, y al encenderse da unos minutos a las
+  apps para arrancar antes de dar nada por caído.
 - **Estadísticas**: disponibilidad a 24 h, 7, 30 y 90 días, latencia (media,
-  p95, máxima) con gráficas, incidentes con su duración y datos técnicos de
-  cada comprobación (certificado TLS, reinicios de contenedores…).
-- **Pensado para estar en internet**: el panel público no enseña URL internas,
-  contenedores ni unidades; para editar hay que entrar con clave.
+  p95, máxima) con gráficas, barras de disponibilidad por hora o por día,
+  incidentes en curso y datos técnicos de cada comprobación (certificado TLS,
+  reinicios de contenedores…).
+- **Cómodo en el móvil**: pestañas abajo, zonas táctiles grandes, todo lo que
+  dicen las gráficas también en texto, y se puede añadir a la pantalla de
+  inicio como una app.
+- **Pensado para estar en internet**: el panel pide clave; sin ella solo
+  responde `/estado`, y sin contar qué se vigila.
 
 ## Probarlo
 
@@ -32,7 +47,7 @@ demo no toca tu configuración ni hace peticiones a ningún sitio.
 ## Ponerlo en marcha
 
 ```sh
-python3 -m centinela clave      # clave para administrar desde la web
+python3 -m centinela clave      # clave para entrar al panel y administrarlo
 python3 -m centinela            # panel en http://127.0.0.1:8020/
 ```
 
@@ -96,7 +111,26 @@ rechazan, para que una errata no pase desapercibida.
 
 Una comprobación tiene que fallar dos rondas seguidas (configurable) para
 abrir un incidente: así un fallo suelto no da una falsa alarma. Los incidentes
-sobreviven a los reinicios de Centinela.
+sobreviven a los reinicios de Centinela. El panel solo enseña los que siguen
+abiertos; los resueltos cuentan para la disponibilidad, pero no se listan.
+
+### En el mismo servidor que lo que vigila
+
+Lo normal es que Centinela se ejecute en la misma máquina que las apps, y eso
+tiene consecuencias que el panel tiene en cuenta:
+
+- **Al encender el servidor**, Centinela arranca antes que Docker y las apps.
+  Durante `gracia_arranque` segundos (3 minutos por defecto) lo que aún no
+  responde sale como «Arrancando…»: no abre incidentes ni cuenta en el
+  historial. Si pasado ese tiempo sigue fallando, entonces sí es una caída.
+- **Si el servidor se apaga**, nadie comprueba nada. Esos huecos salen en gris
+  en las barras, no cuentan para la disponibilidad y aparecen en la página
+  *Servidor* como paradas, diciendo si el servidor se apagó o solo se paró
+  Centinela (se sabe comparando cuándo arrancó cada uno).
+- **Centinela no puede avisar de su propia caída**: para enterarte también de
+  eso, vigila `/estado` desde fuera (ver más abajo).
+- **La máquina es un punto común**: la página *Servidor* enseña carga, memoria,
+  disco y temperatura, y el panel avisa si alguna va justa.
 
 ## El endpoint `/estado`
 
@@ -109,6 +143,10 @@ sobreviven a los reinicios de Centinela.
   "apps": [{"id": "documentacion", "nombre": "Documentación", "estado": "fallo", "comprobaciones": […]}]
 }
 ```
+
+Así responde con sesión iniciada o con `panel_publico = true`. Sin sesión y
+con el panel privado, solo da el veredicto (`estado` y `ultima_ronda`) y el
+mismo código 200/503, sin nombres de apps ni detalles de los fallos.
 
 Responde con el último resultado guardado, sin lanzar comprobaciones en cada
 petición: contesta al momento y no importa cuántas veces se consulte. Si el
@@ -132,7 +170,8 @@ sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
 | `intervalo`          | `30`               | segundos entre rondas |
 | `fallos_para_alerta` | `2`                | rondas seguidas fallando para abrir un incidente |
 | `tiempo_maximo`      | `5`                | segundos de espera por comprobación |
-| `panel_publico`      | `true`             | con `false`, el panel pide clave (`/estado` sigue abierto) |
+| `gracia_arranque`    | `180`              | segundos tras encender el servidor en los que lo que falla sale «Arrancando…» sin abrir incidentes (`0` lo desactiva) |
+| `panel_publico`      | `false`            | con `true`, cualquiera ve el panel (para editar sigue haciendo falta la clave) |
 | `grupos`             | `["Aplicaciones", "Webs", "Infraestructura"]` | orden de las secciones |
 | `docker`             | `"/var/run/docker.sock"` | socket de la API de Docker |
 
@@ -145,12 +184,21 @@ centinela/
   monitor.py      rondas en paralelo, umbral de fallos, incidentes, recarga en caliente
   almacen.py      historial en SQLite: muestras 7 días, agregados por hora 400 días
   autenticacion.py  clave con scrypt, sesión firmada con HMAC, CSRF, límite de intentos
-  web/            servidor HTTP, páginas HTML y gráficas SVG generadas en el servidor
+  sistema.py      estado de la máquina: arranque, carga, memoria, disco, temperatura
+  explicaciones.py  qué comprueba cada tipo y qué significa cada fallo, en lenguaje llano
+  web/            servidor HTTP, páginas HTML, gráficas SVG y diagnóstico de causas comunes
   demo.py         apps ficticias e historial simulado
 ```
 
 El panel no usa JavaScript: las gráficas son SVG generados en el servidor y
-la página se sirve con una CSP que no permite scripts.
+la página se sirve con una CSP que no permite scripts. Se actualiza solo cada
+30 segundos.
+
+Para tenerlo **en el móvil como una app**, ábrelo en el navegador y elige
+«Añadir a pantalla de inicio»: se abre a pantalla completa, con su icono. La
+sesión dura 30 días.
+
+<img src="docs/movil.png" alt="Centinela en el móvil" width="300">
 
 **Añadir un tipo de comprobación** es crear un módulo en `centinela/tipos/`
 con una variable `TIPO` (sus campos y su función `comprobar`) y añadir su
