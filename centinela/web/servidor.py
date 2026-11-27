@@ -25,8 +25,7 @@ LIMITE_FORMULARIO = 64 * 1024
 ESTATICOS = Path(__file__).parent / "estaticos"
 TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
                    ".png": "image/png", ".webmanifest": "application/manifest+json"}
-# Los estáticos van sin sesión: el navegador pide el manifiesto y los iconos
-# de la pantalla de inicio sin enviar la cookie.
+# Sin sesión: el navegador pide el manifiesto y los iconos sin la cookie.
 ESTATICOS_PUBLICOS = ("estilos.css", "icono.svg", "icono-180.png", "icono-192.png",
                       "icono-512.png", "manifest.webmanifest")
 SIEMPRE_ABIERTAS = {"/estado", "/entrar", *(f"/{n}" for n in ESTATICOS_PUBLICOS)}
@@ -485,8 +484,7 @@ def _comprobacion_desde_formulario(h, tipo: str, existentes: set[str]) -> dict:
     t = TIPOS[tipo]
     nombre = (h.campo("nombre") or "").strip()
     if not nombre:
-        # Se guarda siempre un nombre explícito: si se generase al leer,
-        # borrar otra comprobación podría cambiarlo y perder su historial.
+        # El nombre se guarda siempre: si se generase al leer, podría cambiar y perder el historial.
         nombre, n = tipo, 2
         while nombre in existentes:
             nombre, n = f"{tipo}-{n}", n + 1
@@ -495,8 +493,7 @@ def _comprobacion_desde_formulario(h, tipo: str, existentes: set[str]) -> dict:
     resultado = {"nombre": nombre, "tipo": tipo}
     for campo in t.campos:
         valor = campo.desde_formulario(h.campo(f"o_{campo.nombre}"))
-        # Los valores por defecto opcionales no se escriben, para que el fichero
-        # quede limpio; los obligatorios sí, aunque coincidan con el defecto.
+        # Los opcionales con su valor por defecto no se escriben.
         if valor is not None and (campo.obligatorio or valor != campo.defecto):
             resultado[campo.nombre] = valor
     return resultado

@@ -32,8 +32,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     peticion = urllib.request.Request(o["url"], headers={"User-Agent": "centinela"})
     contexto = None
     if o.get("verificar_tls", True) is False:
-        # Solo si quien configura lo pide (`verificar_tls = false`), p. ej. un
-        # servicio interno con certificado autofirmado.
+        # `verificar_tls = false`, para certificados autofirmados.
         contexto = ssl._create_unverified_context()  # nosemgrep: python.lang.security.unverified-ssl-context.unverified-ssl-context
     inicio = time.monotonic()
     try:

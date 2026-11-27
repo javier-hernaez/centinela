@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 
 from .config import Comprobacion, General
 
-# Errores de conexión que, en una comprobación de Docker, quieren decir que
-# el problema es el propio Docker y no un contenedor.
+# Errores que apuntan a Docker y no a un contenedor.
 ERRORES_DOCKER = ("sin respuesta", "conexión rechazada", "conexión cortada", "no encontrado",
                   "permiso denegado", "la API de Docker")
 

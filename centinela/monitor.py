@@ -84,13 +84,11 @@ class Monitor:
             nueva = cargar(self.rutas)
             self.aviso_general = None
         except ErrorConfig as e:
-            # Una errata en centinela.toml no deja nada sin vigilar: se
-            # siguen usando los ajustes anteriores.
+            # Con una errata en centinela.toml se siguen usando los ajustes anteriores.
             self.aviso_general = f"centinela.toml no aplicado: {e}"
             log.error("%s", self.aviso_general)
             return
-        # Si el fichero de una app tiene errores, se sigue vigilando con su
-        # versión anterior en lugar de dejar de vigilarla sin avisar.
+        # Una app con el fichero roto se sigue vigilando con su versión anterior.
         conservadas = [a for a in anterior.apps
                        if f"{a.id}.toml" in nueva.errores and nueva.app(a.id) is None]
         if conservadas:
@@ -122,8 +120,7 @@ class Monitor:
     # --- incidentes --------------------------------------------------------
 
     def _recuperar_incidentes(self) -> None:
-        # Un reinicio del servicio no debe cerrar y reabrir los incidentes en
-        # curso: se retoman como estaban.
+        # Los incidentes abiertos sobreviven a un reinicio.
         umbral = self.config.general.fallos_para_alerta
         for clave, inc in self.almacen.incidentes_abiertos().items():
             self._seguimiento[clave] = Seguimiento(
@@ -177,8 +174,7 @@ class Monitor:
         with self._cerrojo:
             for c in vigiladas:
                 self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora, gracia)
-            # Lo que ya no se vigila (borrado o desactivado) cierra su incidente
-            # y pierde el seguimiento: al reactivarlo empieza de cero.
+            # Lo borrado o desactivado cierra su incidente y empieza de cero si vuelve.
             for clave in set(self._seguimiento) - set(resultados):
                 if self._seguimiento.pop(clave).en_fallo:
                     self.almacen.cerrar_incidente(clave, ts)
@@ -193,8 +189,7 @@ class Monitor:
                     gracia: bool = False) -> None:
         s = self._seguimiento.get(c.clave)
         if s is None:
-            # Tras un reinicio, «funciona desde» sigue contando desde el último
-            # incidente (o desde que se empezó a vigilar), no desde el arranque.
+            # «Funciona desde» cuenta desde el último incidente, no desde el reinicio.
             desde = self.almacen.funciona_desde(c.clave) if r.ok else None
             s = self._seguimiento[c.clave] = Seguimiento(r, desde=desde or ahora)
         s.resultado = r

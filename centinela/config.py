@@ -58,8 +58,7 @@ class Rutas:
         """Crea las carpetas y un centinela.toml comentado si aún no existen."""
         self.apps.mkdir(parents=True, exist_ok=True)
         self.datos.mkdir(parents=True, exist_ok=True)
-        # Solo el propietario: aquí están el hash de la clave y el secreto de sesión.
-        # (0o700 es el permiso más estricto que deja entrar en una carpeta).
+        # Aquí están el hash de la clave y el secreto de sesión.
         os.chmod(self.datos, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         if not self.general.exists():
             escribir_atomico(self.general, GENERAL_INICIAL)
@@ -123,8 +122,7 @@ class General:
     intervalo: float = 30.0
     fallos_para_alerta: int = 2
     tiempo_maximo: float = 5.0
-    # Al encender el servidor, Centinela arranca antes que Docker y las apps:
-    # durante este tiempo lo que falla se muestra «arrancando» y no abre incidentes.
+    # Segundos tras encender el servidor en que lo que falla cuenta como «arrancando».
     gracia_arranque: float = 180.0
     panel_publico: bool = False
     docker: str = "/var/run/docker.sock"
@@ -250,8 +248,7 @@ def interpretar_app(app_id: str, bruto: dict) -> App:
 
 
 def _sin_claves_extra(tabla: dict, permitidas: set[str], sitio: str) -> None:
-    # Rechazar claves desconocidas evita que una errata («activo» en vez de
-    # «activa») pase desapercibida.
+    # Así una errata («activo» por «activa») no pasa desapercibida.
     extra = set(tabla) - permitidas
     if extra:
         raise ErrorConfig(f"{sitio}: clave desconocida {', '.join(sorted(extra))}")

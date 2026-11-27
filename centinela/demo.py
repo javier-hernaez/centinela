@@ -68,8 +68,7 @@ PASADOS = [
     ("pagos/base de datos", 33.5, 8, "conexión rechazada"),
     ("tienda/api", 58.1, 140, "HTTP 502"),
 ]
-# Un corte de luz simulado: (hace cuántos días, duración en minutos). El
-# servidor está apagado y no hay historial, como pasaría de verdad.
+# Un corte de luz simulado: (hace cuántos días, duración en minutos).
 APAGON = (2.6, 190)
 
 
@@ -107,9 +106,7 @@ def _historial(almacen: Almacen) -> None:
             return True
         return any(c == clave and ini <= ts < fin for c, ini, fin in caidas)
 
-    # Cada 15 min hasta hace 7 días y cada 100 s después: suficiente para las
-    # gráficas sin generar cientos de miles de filas, y lo bastante seguido
-    # como para que los huecos no parezcan paradas.
+    # Cada 15 min hasta hace 7 días y cada 100 s después: menos filas, sin huecos que parezcan paradas.
     instantes = list(range(ahora - 90 * 86400, ahora - 7 * 86400, 900))
     instantes += list(range(ahora - 7 * 86400, ahora, 100))
     for ts in instantes:
@@ -136,7 +133,6 @@ def _historial(almacen: Almacen) -> None:
         almacen.abrir_incidente(clave, ini, detalle)
         almacen.cerrar_incidente(clave, fin)
     almacen.abrir_incidente(CAIDA_AHORA, inicio_caida_actual, "HTTP 502")
-    # Al volver la luz, el servidor arranca y Centinela con él.
     almacen.registrar_arranque(apagado_hasta + 20, apagado_hasta - 40)
 
 

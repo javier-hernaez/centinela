@@ -298,8 +298,7 @@ class Almacen:
                                    (min(a for a, _ in filas),))
         paradas = []
         for inicio, fin in filas:
-            # El Centinela que retomó las comprobaciones arrancó dentro del hueco
-            # (o justo al final, mientras hacía su primera ronda).
+            # Centinela arrancó dentro del hueco (o justo al final).
             candidatos = [srv for ini, srv in arranques if inicio < ini <= fin + 600]
             if any(srv is not None and srv > inicio for srv in candidatos):
                 causa = "apagado"
