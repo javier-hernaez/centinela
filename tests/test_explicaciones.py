@@ -21,8 +21,8 @@ class TestExplicaciones(unittest.TestCase):
         interna = que_se_comprueba(comprobacion("http", url="http://127.0.0.1:8000/salud"), g)
         publica = que_se_comprueba(comprobacion("http", url="https://ejemplo.com/"), g)
         self.assertIn("cada 30 s", interna)
-        self.assertIn("dirección interna", interna)
-        self.assertIn("dirección pública", publica)
+        self.assertIn("Dirección interna", interna)
+        self.assertIn("Dirección pública", publica)
         self.assertIn("healthcheck", que_se_comprueba(comprobacion("docker", proyecto="p"), g))
 
     def test_es_local(self):

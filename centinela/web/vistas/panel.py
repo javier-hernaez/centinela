@@ -40,27 +40,18 @@ def leyenda(v: Vista) -> str:
     n = g.fallos_para_alerta
     filas = [
         ("ok", "Funciona", "la última comprobación fue bien."),
-        ("aviso", "Ha fallado", f"falló la última vez, pero aún no se da por caída (hacen falta {n} "
-                                "fallos seguidos). Puede ser un fallo suelto."),
-        ("fallo", "Caída", f"ha fallado {n} veces seguidas o más. Se abre un incidente que sigue "
-                           "abierto hasta que vuelva a funcionar."),
-        ("arrancando", "Arrancando…", f"el servidor se encendió hace menos de "
-                                      f"{duracion(g.gracia_arranque)} y esto aún no responde; se "
-                                      "le da tiempo antes de darlo por caído."),
-        ("desactivada", "Desactivada", "está configurada, pero no se comprueba."),
+        ("aviso", "Ha fallado", f"un fallo suelto; hacen falta {n} seguidos para darla por caída."),
+        ("fallo", "Caída", f"{n} fallos seguidos o más; hay un incidente abierto."),
+        ("arrancando", "Arrancando…", f"el servidor se encendió hace menos de {duracion(g.gracia_arranque)}."),
+        ("desactivada", "Desactivada", "no se comprueba."),
     ]
     estados = "".join(f'<li>{icono(k)}<b>{e(t)}</b>: {e(x)}</li>' for k, t, x in filas)
     return f"""<details class="leyenda"><summary>Cómo leer este panel</summary>
 <ul class="leyenda-estados">{estados}</ul>
-<p><b>Barras</b>: cada una es una hora de las últimas 24 horas (pasa el ratón por encima para ver
-cuál). Verde: ha funcionado el 99,9 % del tiempo o más; amarillo: entre el 99 y el 99,9 %; rojo:
-menos del 99 %; gris: sin datos, porque nadie comprobaba (el servidor estaba apagado o Centinela
-parado).</p>
-<p><b>Disponibilidad</b>: qué parte de las comprobaciones salió bien en ese periodo. Solo cuenta
-el tiempo vigilado: las horas con el servidor apagado no suman ni restan.</p>
-<p><b>Respuesta</b>: lo que tarda en contestar una página o un puerto. La media dice cómo va
-normalmente; el p95 es el valor por debajo del cual quedan el 95 % de las respuestas, así que
-muestra los momentos lentos sin dejarse engañar por un pico suelto.</p></details>"""
+<p><b>Barras</b>: una por hora. Verde ≥ 99,9 %, amarillo ≥ 99 %, rojo por debajo y gris sin
+datos (nadie comprobaba).</p>
+<p><b>Disponibilidad</b>: comprobaciones correctas sobre el total del tiempo vigilado.</p>
+<p><b>p95</b>: el 95 % de las respuestas tarda menos que esto.</p></details>"""
 
 
 def panel(v: Vista) -> str:
@@ -94,8 +85,8 @@ def panel(v: Vista) -> str:
                    f"Las {len(vigiladas)} comprobaciones de {n_apps} apps responden bien."
                    if len(vigiladas) != 1 else "La única comprobación responde bien.")
     ultima = v.monitor.ultima_ronda
-    contexto = (f"Centinela lo comprueba todo cada {config.general.intervalo:g} s"
-                + (f"; la última vez, {hace(ultima)}." if ultima else "."))
+    contexto = (f"Cada {config.general.intervalo:g} s"
+                + (f" · última, {hace(ultima)}" if ultima else ""))
     actualizar = '<a class="actualizar" href="/">Actualizar</a>'
 
     resumen = f"""<section class="titular {titular[0]}">
@@ -141,9 +132,8 @@ def panel(v: Vista) -> str:
 def aviso_sin_clave(v: Vista) -> str:
     if v.hay_clave:
         return ""
-    return ('<p class="nota">El panel es de solo lectura porque aún no hay clave de '
-            'administración. Créala en el servidor con <code>python3 -m centinela clave</code> '
-            'para añadir y editar apps desde aquí.</p>')
+    return ('<p class="nota">Solo lectura: crea la clave con '
+            '<code>python3 -m centinela clave</code> para editar desde aquí.</p>')
 
 
 def panel_vacio(v: Vista) -> str:
@@ -153,14 +143,13 @@ def panel_vacio(v: Vista) -> str:
                     '<a class="boton secundario" href="/descubrir">Descubrir contenedores</a></p>')
     else:
         acciones = aviso_sin_clave(v) + (
-            '<p class="suave">También puedes crear apps a mano: un fichero TOML por app en '
-            f'<code>{e(str(v.monitor.rutas.apps))}</code>. Tienes ejemplos en la carpeta '
-            '<code>ejemplos/</code> del repositorio.</p>' if not v.hay_clave else "")
+            '<p class="suave">O a mano: un TOML por app en '
+            f'<code>{e(str(v.monitor.rutas.apps))}</code> (hay ejemplos en '
+            '<code>ejemplos/</code>).</p>' if not v.hay_clave else "")
     return f"""<section class="vacio">
 <h1>Aún no vigilas nada</h1>
-<p>Añade las páginas web, contenedores, puertos o servicios que quieras vigilar. Centinela los
-comprobará cada {v.config.general.intervalo:g} segundos, guardará su historial y resumirá su
-estado en <a href="/estado">/estado</a>, que responde 200 si todo funciona y 503 si algo falla.</p>
+<p>Añade páginas, contenedores, puertos o servicios. Se comprueban cada
+{v.config.general.intervalo:g} s y su estado sale en <a href="/estado">/estado</a>.</p>
 {acciones}</section>"""
 
 
@@ -168,9 +157,8 @@ def incidentes(v: Vista) -> str:
     abiertos = v.almacen.incidentes(limite=200, solo_abiertos=True)
     g = v.config.general
     cabecera = f"""<h1>Incidentes en curso</h1>
-<p class="intro">Un incidente se abre cuando una comprobación falla {g.fallos_para_alerta} veces
-seguidas, y se cierra solo en cuanto vuelve a funcionar. Aquí solo aparecen los que siguen
-abiertos.</p>
+<p class="intro">Se abren tras {g.fallos_para_alerta} fallos seguidos y se cierran solos al
+volver a funcionar.</p>
 <div class="datos fila">{dato("En curso", str(len(abiertos)), "alerta" if abiertos else "")}</div>"""
     cuerpo = lista_incidentes(v, abiertos) if abiertos else SIN_INCIDENTES
     return pagina(v, "Incidentes", cabecera + cuerpo, refresco=60, seccion="incidentes")

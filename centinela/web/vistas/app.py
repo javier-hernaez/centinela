@@ -46,7 +46,7 @@ def detalle_app(v: Vista, app: App, periodo: str) -> str:
     claves = [c.clave for c in app.comprobaciones]
     abiertos = v.almacen.incidentes(claves, limite=200, solo_abiertos=True)
     en_curso = (f'<section class="grupo"><h2>Incidentes en curso</h2>'
-                f'{lista_incidentes(v, abiertos)}</section>' if abiertos else "")
+                f'{lista_incidentes(v, abiertos, explicar_fallo=False)}</section>' if abiertos else "")
 
     cuerpo = f"""<p class="migas"><a href="/">Panel</a> · {e(app.grupo)}</p>
 <div class="cabeza-app"><div><h1>{e(app.nombre)} {pastilla(estado)}</h1>{descripcion}</div>{acciones}</div>
@@ -88,7 +88,7 @@ def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
 
     linea = f'<p class="detalle">{icono(estado)} {e(resumen_comprobacion(v, c, estado))}</p>'
     if s and s.comprobado and estado == "ok":
-        linea += (f'<p class="suave">Funciona sin interrupción desde hace {duracion(ahora - s.desde)}'
+        linea += (f'<p class="suave">Sin fallos desde hace {duracion(ahora - s.desde)}'
                   f' · comprobada {hace(s.comprobado)}</p>')
 
     disp = {k: v.almacen.disponibilidad([c.clave], ahora - d)[c.clave]

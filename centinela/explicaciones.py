@@ -47,36 +47,28 @@ def que_se_comprueba(c: Comprobacion, g: General) -> str:
         codigos = o.get("estado_esperado")
         esperado = (f"con el código {', '.join(map(str, codigos))}" if codigos
                     else "con un código 2xx o 3xx")
-        texto = (f"Centinela abre esta página {cada} y la da por buena si contesta {esperado} "
-                 f"en menos de {g.tiempo_maximo:g} s")
+        texto = f"Se abre {cada}; bien si contesta {esperado} en menos de {g.tiempo_maximo:g} s"
         if o.get("contiene"):
             texto += " y contiene el texto esperado"
         texto += ". "
         if es_local(o.get("url", "")):
-            texto += ("Es una dirección interna del servidor: prueba la app directamente, sin "
-                      "pasar por internet.")
+            texto += "Dirección interna: prueba la app sin pasar por internet."
         else:
-            texto += ("Es una dirección pública: la petición sale a internet y vuelve, así que "
-                      "también prueba el dominio, el certificado y el túnel o proxy.")
+            texto += "Dirección pública: prueba también el dominio, el certificado y el proxy."
         return texto
     if c.tipo == "docker":
         if o.get("proyecto"):
-            return (f"Centinela pregunta a Docker {cada} por todos los contenedores del proyecto "
-                    "y comprueba que estén en marcha y, si tienen healthcheck, sanos.")
-        return (f"Centinela pregunta a Docker {cada} por este contenedor y comprueba que esté en "
-                "marcha y, si tiene healthcheck, sano.")
+            return f"Todos los contenedores del proyecto en marcha y sanos (healthcheck), {cada}."
+        return f"Contenedor en marcha y sano (healthcheck), {cada}."
     if c.tipo == "tcp":
-        return (f"Centinela intenta conectarse al puerto {cada}. Si acepta la conexión, hay algo "
-                "escuchando; no comprueba que responda bien, solo que está en marcha.")
+        return f"El puerto acepta conexiones, {cada}. No comprueba qué responde."
     if c.tipo == "systemd":
-        return f"Centinela pregunta a systemd {cada} si este servicio está activo."
+        return f"El servicio está activo en systemd, {cada}."
     if c.tipo == "fichero":
         horas = o.get("horas_maximas", 26)
-        texto = (f"Centinela mira {cada} cuándo se modificó este fichero por última vez. Si "
-                 f"pasan más de {horas} h sin cambios, la tarea que lo escribe ha dejado de "
-                 "funcionar.")
+        texto = f"Si pasan más de {horas} h sin cambios, la tarea que lo escribe ha fallado."
         if o.get("contiene"):
-            texto += " Además, el fichero tiene que contener un texto concreto."
+            texto += " Tiene que contener un texto concreto."
         return texto
     return ""
 
@@ -85,8 +77,7 @@ def cuando_se_da_por_caida(g: General) -> str:
     n = g.fallos_para_alerta
     if n == 1:
         return "Se da por caída en cuanto falla una vez."
-    return (f"Se da por caída cuando falla {n} veces seguidas (unos {n * g.intervalo:g} s): "
-            "así un fallo suelto no da una falsa alarma.")
+    return f"Se da por caída tras {n} fallos seguidos (unos {n * g.intervalo:g} s)."
 
 
 # --- qué significa un fallo ----------------------------------------------------

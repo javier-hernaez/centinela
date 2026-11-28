@@ -14,10 +14,9 @@ from .base import Vista, dato, medidor, pagina, pastilla_nivel
 DIAS_PARADAS = 7
 MAX_PARADAS = 20
 CAUSAS = {
-    "apagado": "El servidor estuvo apagado o reiniciándose (por ejemplo, por un corte de luz).",
-    "centinela": "El servidor siguió encendido, pero Centinela estaba parado.",
-    "desconocida": ("Nadie estaba comprobando: el servidor estuvo apagado o Centinela parado "
-                    "(de antes de que Centinela empezara a apuntar sus arranques)."),
+    "apagado": "Servidor apagado o reiniciándose.",
+    "centinela": "Servidor encendido, Centinela parado.",
+    "desconocida": "Servidor apagado o Centinela parado.",
 }
 
 
@@ -46,8 +45,7 @@ def widget_servidor(v: Vista) -> str:
         for m in si.medidas)
     return f"""<section class="widget">
 <div class="widget-cabeza"><h3>Servidor</h3><span class="pastilla {clase}">{texto}</span></div>
-<p class="widget-grande">{e(titulo)}</p><p class="suave">{e(subtitulo)} Centinela se ejecuta
-en esta misma máquina.</p>
+<p class="widget-grande">{e(titulo)}</p><p class="suave">{e(subtitulo)}</p>
 <ul class="medidas">{medidas}</ul>
 <a class="mas" href="/servidor">Detalles y paradas del servidor</a></section>"""
 
@@ -86,15 +84,14 @@ def widget_vigilancia(v: Vista) -> str:
     titulo = f"Última ronda {hace(ultima)}" if ultima else "Aún no ha hecho ninguna ronda"
     tarda = ""
     if m.duracion_ronda is not None:
-        tarda = (f", y cada ronda tarda {ms(m.duracion_ronda * 1000)}" if m.duracion_ronda < 1
-                 else f", y cada ronda tarda {m.duracion_ronda:.1f} s".replace(".", ","))
+        tarda = (f" · ronda de {ms(m.duracion_ronda * 1000)}" if m.duracion_ronda < 1
+                 else f" · ronda de {m.duracion_ronda:.1f} s".replace(".", ","))
     paradas, cobertura = paradas_y_cobertura(v)
     filas = [f'<li><span>Centinela en marcha desde</span><b>hace {duracion(time.time() - m.iniciado)}</b></li>']
     if cobertura is not None:
         nivel = "ok" if cobertura >= 0.99 else "aviso" if cobertura >= 0.9 else "grave"
         filas.append(
-            f'<li title="Parte del tiempo en que Centinela estaba comprobando. En el resto no se '
-            f'sabe si las apps funcionaban, y no cuenta para la disponibilidad.">'
+            f'<li title="Parte del tiempo en que se estuvo comprobando">'
             f'<div class="medida-cabeza"><span>Tiempo vigilado ({DIAS_PARADAS} días)</span>'
             f'<b class="{nivel}">{porcentaje(cobertura)}</b></div>'
             f'{medidor(cobertura, nivel, f"Tiempo vigilado: {porcentaje(cobertura)}")}</li>')
@@ -108,7 +105,7 @@ def widget_vigilancia(v: Vista) -> str:
     return f"""<section class="widget">
 <div class="widget-cabeza"><h3>Vigilancia</h3><span class="pastilla {clase}">{texto}</span></div>
 <p class="widget-grande">{e(titulo)}</p>
-<p class="suave">Hace {comprobaciones(len(v.config.vigiladas()))} cada {g.intervalo:g} s{tarda}.</p>
+<p class="suave">{comprobaciones(len(v.config.vigiladas()))} cada {g.intervalo:g} s{tarda}</p>
 <ul class="medidas">{"".join(filas)}</ul>{ultima_parada}</section>"""
 
 
@@ -142,22 +139,15 @@ def servidor(v: Vista) -> str:
 
     cuerpo = f"""<div class="cabeza-app"><div><h1>Servidor {pastilla_nivel(clase, texto)}</h1>
 <p class="descripcion">{e(titulo)}. {e(subtitulo)}</p></div></div>
-<p class="intro">Centinela se ejecuta en la misma máquina que lo que vigila. Si esta máquina va
-justa de memoria, de disco o de CPU, todas las apps lo notan a la vez; por eso conviene mirarla
-también.</p>
 <div class="datos fila">{dato("Centinela en marcha desde", f"hace {duracion(time.time() - m.iniciado)}")}
 {dato("Última ronda", hace(m.ultima_ronda) if m.ultima_ronda else "—")}{vigilado}</div>
 <div class="rejilla">{medidas}</div>
 
 <section class="grupo"><h2>Paradas de los últimos {DIAS_PARADAS} días</h2>
-<p class="intro">Momentos en que nadie estaba comprobando nada. Durante una parada no se sabe si las
-apps funcionaban, así que ese tiempo no cuenta para la disponibilidad y sale en gris en las
-barras.</p>{lista}</section>
+<p class="intro">Ratos sin comprobaciones: no cuentan para la disponibilidad y salen en gris.</p>{lista}</section>
 
-<section class="grupo"><h2>Si se apaga el servidor, Centinela también</h2>
-<p class="intro">Centinela no puede avisar de su propia caída: si la máquina se apaga o se queda sin
-internet, el panel deja de responder. Para enterarte también de eso, vigila
-<a href="/estado">/estado</a> desde fuera con un servicio externo (UptimeRobot, Better Stack,
-Healthchecks…): responde 200 si todo va bien y 503 si algo falla; si no responde, es que el
-servidor entero está caído o sin conexión.</p></section>"""
+<section class="grupo"><h2>Vigilarlo desde fuera</h2>
+<p class="intro">Si el servidor se apaga, Centinela no puede avisar. Vigila <a href="/estado">/estado</a>
+con un servicio externo (UptimeRobot, Healthchecks…): 200 si todo va bien, 503 si algo falla y
+sin respuesta si el servidor está caído.</p></section>"""
     return pagina(v, "Servidor", cuerpo, refresco=60, seccion="servidor")

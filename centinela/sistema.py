@@ -79,8 +79,7 @@ def _carga(proc: Path) -> Medida | None:
     return Medida(
         "Carga de la CPU", f"{_num(carga, 2)} con {nucleos} núcleos", min(1.0, fraccion),
         _nivel(fraccion, 1.0, 2.0),
-        f"Media de los últimos 5 minutos. Hasta {nucleos} (uno por núcleo) el procesador da "
-        "abasto; por encima, hay procesos esperando turno y todo responde más lento.")
+        f"Media de 5 minutos. Por encima de {nucleos} (uno por núcleo), todo va más lento.")
 
 
 def _memoria(proc: Path) -> Medida | None:
@@ -96,9 +95,7 @@ def _memoria(proc: Path) -> Medida | None:
     fraccion = usada / total if total else 0.0
     return Medida(
         "Memoria", f"{_gb(usada)} de {_gb(total)}", fraccion, _nivel(fraccion, 0.85, 0.95),
-        "Memoria en uso por los programas (sin contar la caché, que se libera sola). Si se "
-        "agota, el sistema mata procesos para seguir vivo: los contenedores afectados acaban "
-        "con el código 137.")
+        "Sin contar la caché. Si se agota, el sistema mata procesos (código 137).")
 
 
 def _discos(carpeta_datos: Path | None) -> list[Medida]:
@@ -120,8 +117,7 @@ def _discos(carpeta_datos: Path | None) -> list[Medida]:
         medidas.append(Medida(
             nombre, f"{_gb(uso.used)} de {_gb(uso.total)} ({round(fraccion * 100)} %)",
             fraccion, _nivel(fraccion, 0.85, 0.95),
-            "Con el disco lleno, Docker, las bases de datos y los registros no pueden escribir "
-            "y las apps empiezan a fallar de formas raras."))
+            "Lleno, Docker y las bases de datos no pueden escribir."))
     return medidas
 
 
@@ -145,5 +141,4 @@ def _temperatura(termicas: Path) -> Medida | None:
     return Medida(
         "Temperatura de la CPU", f"{round(grados)} °C", min(1.0, grados / 100),
         _nivel(grados, 80, 90),
-        "Por encima de unos 90 °C el procesador baja su velocidad para no quemarse, y todo va "
-        "más lento. Suele deberse a polvo, a un ventilador parado o a poca ventilación.")
+        "Por encima de 90 °C el procesador se frena para no quemarse.")

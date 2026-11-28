@@ -223,7 +223,7 @@ def lista_servicios(v: Vista, app: App) -> str:
     return f'<ul class="servicios">{"".join(filas)}</ul>'
 
 
-def lista_incidentes(v: Vista, incidentes) -> str:
+def lista_incidentes(v: Vista, incidentes, explicar_fallo: bool = True) -> str:
     etiquetas = {c.clave: (a, c) for a in v.config.apps for c in a.comprobaciones}
     filas = []
     for inc in incidentes:
@@ -231,7 +231,7 @@ def lista_incidentes(v: Vista, incidentes) -> str:
         nombre = (f'<a href="{url_app(app)}">{e(app.nombre)}</a> · {e(c.nombre)}'
                   if app else e(inc.clave))
         significa = (f'<p class="significa">{e(explicar(c, inc.detalle).significa)}</p>'
-                     if c else "")
+                     if c and explicar_fallo else "")
         filas.append(f"""<li><div class="incidente-cabeza"><span class="pastilla fallo">En curso</span>
 <b>{nombre}</b></div>
 <p><b>{e(inc.detalle)}</b></p>{significa}
