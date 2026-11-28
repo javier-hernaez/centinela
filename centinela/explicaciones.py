@@ -70,6 +70,14 @@ def que_se_comprueba(c: Comprobacion, g: General) -> str:
                 "escuchando; no comprueba que responda bien, solo que está en marcha.")
     if c.tipo == "systemd":
         return f"Centinela pregunta a systemd {cada} si este servicio está activo."
+    if c.tipo == "fichero":
+        horas = o.get("horas_maximas", 26)
+        texto = (f"Centinela mira {cada} cuándo se modificó este fichero por última vez. Si "
+                 f"pasan más de {horas} h sin cambios, la tarea que lo escribe ha dejado de "
+                 "funcionar.")
+        if o.get("contiene"):
+            texto += " Además, el fichero tiene que contener un texto concreto."
+        return texto
     return ""
 
 
@@ -84,7 +92,8 @@ def cuando_se_da_por_caida(g: General) -> str:
 # --- qué significa un fallo ----------------------------------------------------
 
 def explicar(c: Comprobacion, detalle: str) -> Explicacion:
-    base = {"http": _http, "tcp": _tcp, "docker": _docker, "systemd": _systemd}.get(c.tipo)
+    base = {"http": _http, "tcp": _tcp, "docker": _docker, "systemd": _systemd,
+            "fichero": _fichero}.get(c.tipo)
     e = base(detalle) if base else None
     if e is None:
         e = Explicacion(f"La comprobación ha fallado con este mensaje: «{detalle}».")
@@ -297,6 +306,27 @@ def _systemd(detalle: str) -> Explicacion | None:
     return None
 
 
+def _fichero(detalle: str) -> Explicacion | None:
+    if detalle.startswith("sin actualizar"):
+        return Explicacion(
+            "El fichero lleva más tiempo del esperado sin cambiar: la tarea que lo escribe no se "
+            "ha ejecutado, o ha fallado antes de terminar.",
+            ["Comprueba que la tarea programada (temporizador de systemd, cron…) siga activa.",
+             "Mira su registro para ver si ha fallado."])
+    if detalle == "falta el texto esperado":
+        return Explicacion(
+            "El fichero se ha actualizado, pero no dice lo que debería: lo normal es que la "
+            "tarea haya terminado con un error y lo haya dejado escrito ahí.",
+            ["Mira el contenido del fichero y el registro de la tarea."])
+    if detalle == "no encontrado":
+        return Explicacion("El fichero no existe: la tarea no ha llegado a ejecutarse nunca, o "
+                           "la ruta está mal.", ["Revisa la ruta en la comprobación."])
+    if detalle == "permiso denegado":
+        return Explicacion("Centinela no tiene permiso para leer el fichero.",
+                           ["Revisa los permisos del fichero y de sus carpetas."])
+    return None
+
+
 # --- órdenes para investigar -----------------------------------------------------
 
 def _ordenes(c: Comprobacion) -> list[str]:
@@ -317,4 +347,9 @@ def _ordenes(c: Comprobacion) -> list[str]:
         return [f"curl -sS -o /dev/null -w '%{{http_code}} en %{{time_total}} s\\n' {q(o['url'])}"]
     if c.tipo == "tcp":
         return [f"ss -ltnp | grep ':{o['puerto']} '"]
+    if c.tipo == "fichero":
+        r = q(o["ruta"])
+        if o["ruta"].startswith("~/"):
+            r = "~/" + q(o["ruta"][2:])
+        return [f"ls -l --time-style=long-iso {r}", f"head -c 2000 {r}"]
     return []

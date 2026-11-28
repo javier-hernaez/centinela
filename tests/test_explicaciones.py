@@ -50,6 +50,16 @@ class TestExplicaciones(unittest.TestCase):
         # Los nombres van entre comillas en las órdenes.
         self.assertEqual(x.ordenes[0], "docker compose -p 'mi app' ps -a")
 
+    def test_fichero(self):
+        c = comprobacion("fichero", ruta="~/copias/estado.json", horas_maximas=36,
+                         contiene="ok")
+        self.assertIn("más de 36 h", que_se_comprueba(c, General()))
+        self.assertIn("no se ha ejecutado", explicar(c, "sin actualizar desde hace 2 días").significa)
+        self.assertIn("error", explicar(c, "falta el texto esperado").significa)
+        self.assertEqual(explicar(c, "no encontrado").ordenes,
+                         ["ls -l --time-style=long-iso ~/copias/estado.json",
+                          "head -c 2000 ~/copias/estado.json"])
+
     def test_fallos_systemd(self):
         c = comprobacion("systemd", unidad="x.service", usuario=True)
         x = explicar(c, "unidad failed")

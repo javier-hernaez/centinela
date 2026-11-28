@@ -1,7 +1,8 @@
 # Centinela
 
 Panel para vigilar las aplicaciones y servicios de un servidor propio: páginas
-web, contenedores de Docker, puertos y servicios de systemd. Guarda el
+web, contenedores de Docker, puertos, servicios de systemd y tareas programadas
+como las copias de seguridad. Guarda el
 historial, calcula la disponibilidad, registra los incidentes y lo resume
 todo en un único endpoint, `/estado`, que responde **200** si todo funciona y
 **503** si algo falla. Así, desde fuera basta con vigilar una sola URL.
@@ -98,6 +99,7 @@ rechazan, para que una errata no pase desapercibida.
 | `docker`  | el contenedor, o todos los de un proyecto de Compose, están en marcha y sanos | `contenedor` o `proyecto`, `ignorar` |
 | `tcp`     | el puerto acepta conexiones                                                  | `host`, `puerto` |
 | `systemd` | la unidad está activa                                                        | `unidad`, `usuario` |
+| `fichero` | el fichero se ha modificado hace menos de `horas_maximas` (26 por defecto) y contiene el texto pedido. Si es JSON, sus valores se ven en el detalle | `ruta`, `horas_maximas`, `contiene` |
 
 Una comprobación tiene que fallar dos rondas seguidas (configurable) para
 abrir un incidente: así un fallo suelto no da una falsa alarma. Los incidentes

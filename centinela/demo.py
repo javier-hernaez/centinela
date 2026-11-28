@@ -53,6 +53,12 @@ APPS = {
     "docker": {
         "nombre": "Docker", "grupo": "Infraestructura",
         "comprobacion": [{"nombre": "servicio", "tipo": "systemd", "unidad": "docker.service"}]},
+    "copias": {
+        "nombre": "Copias de seguridad", "grupo": "Infraestructura",
+        "descripcion": "Copia nocturna cifrada fuera del servidor",
+        "comprobacion": [{"nombre": "última copia", "tipo": "fichero",
+                          "ruta": "/var/lib/copias/estado.json", "horas_maximas": 36,
+                          "contiene": '"resultado": "ok"'}]},
 }
 
 # Latencia típica (ms) de cada comprobación que mide latencia.
@@ -155,6 +161,10 @@ def _simular(tipo: str, opciones: dict, ctx: Contexto) -> Resultado:
     if tipo == "systemd":
         return Resultado(True, "unidad active", ms, {"Estado": "active (running)",
                                                        "Reinicios": "0"})
+    if tipo == "fichero":
+        return Resultado(True, "actualizado hace 7 h", ms, {
+            "Modificado": time.strftime("%Y-%m-%d 04:12"), "resultado": "ok",
+            "Copiado": "5,1 GB", "Nuevo": "38 MB", "Duración": "4 min"})
     return Resultado(True, "puerto abierto", ms)
 
 

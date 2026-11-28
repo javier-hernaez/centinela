@@ -2,6 +2,7 @@ import os
 import socket
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -162,3 +163,49 @@ class TestCampos(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFichero(unittest.TestCase):
+    def setUp(self):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.ruta = Path(carpeta.name) / "estado.json"
+
+    def escribir(self, texto: str, horas_atras: float = 0) -> None:
+        self.ruta.write_text(texto)
+        momento = time.time() - horas_atras * 3600
+        os.utime(self.ruta, (momento, momento))
+
+    def test_reciente_con_datos_del_json(self):
+        self.escribir('{"resultado": "ok", "Copiado": "5 GB", "ficheros": 120, "lista": [1]}', 3)
+        r = ejecutar("fichero", {"ruta": str(self.ruta), "contiene": '"resultado": "ok"'}, CTX)
+        self.assertEqual((r.ok, r.detalle), (True, "actualizado hace 3 h"))
+        self.assertEqual(r.datos["Copiado"], "5 GB")
+        self.assertEqual(r.datos["ficheros"], "120")
+        self.assertNotIn("lista", r.datos)
+        self.assertIn("Modificado", r.datos)
+
+    def test_viejo(self):
+        self.escribir("hecho", 30)
+        r = ejecutar("fichero", {"ruta": str(self.ruta)}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "sin actualizar desde hace 30 h"))
+        self.assertTrue(ejecutar("fichero", {"ruta": str(self.ruta), "horas_maximas": 36}, CTX).ok)
+        self.escribir("hecho", 24 * 5)
+        r = ejecutar("fichero", {"ruta": str(self.ruta)}, CTX)
+        self.assertEqual(r.detalle, "sin actualizar desde hace 5 días")
+
+    def test_falta_el_texto(self):
+        self.escribir('{"resultado": "error"}')
+        r = ejecutar("fichero", {"ruta": str(self.ruta), "contiene": '"resultado": "ok"'}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "falta el texto esperado"))
+        self.assertEqual(r.datos["resultado"], "error")
+
+    def test_no_existe_sin_revelar_la_ruta(self):
+        r = ejecutar("fichero", {"ruta": str(self.ruta)}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "no encontrado"))
+
+    def test_validacion(self):
+        with self.assertRaises(ErrorValidacion):
+            TIPOS["fichero"].validar_opciones({"ruta": "x", "horas_maximas": 0})
+        with self.assertRaises(ErrorValidacion):
+            TIPOS["fichero"].validar_opciones({"horas_maximas": 5})

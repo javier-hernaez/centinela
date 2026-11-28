@@ -122,7 +122,7 @@ class Tipo:
         return limpias
 
 
-MODULOS = ("http", "tcp", "docker", "systemd")
+MODULOS = ("http", "tcp", "docker", "systemd", "fichero")
 
 
 def _cargar() -> dict[str, Tipo]:
