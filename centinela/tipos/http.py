@@ -1,7 +1,13 @@
-"""Comprobación HTTP(S): la página responde con el código esperado."""
+"""Comprobación HTTP(S): la página responde con el código esperado.
+
+Opcionalmente lee una fecha de la respuesta JSON y falla si es demasiado antigua: sirve para saber
+que algo que debería actualizarse solo (una dependencia, una sincronización) lleva tiempo parado.
+"""
 
 from __future__ import annotations
 
+import json
+import re
 import socket
 import ssl
 import threading
@@ -9,7 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from . import Campo, Contexto, ErrorValidacion, Resultado, Tipo
 
@@ -26,6 +32,10 @@ def _validar(o: dict) -> None:
     partes = urllib.parse.urlsplit(o["url"])
     if partes.scheme not in ("http", "https") or not partes.hostname:
         raise ErrorValidacion("«url» debe empezar por http:// o https://")
+    if ("campo_fecha" in o) != ("max_dias" in o):
+        raise ErrorValidacion("«campo_fecha» y «max_dias» van juntos")
+    if o.get("max_dias", 1) < 1:
+        raise ErrorValidacion("«max_dias» tiene que ser 1 o más")
 
 
 def _comprobar(o: dict, ctx: Contexto) -> Resultado:
@@ -41,7 +51,8 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         respuesta = e
     with respuesta:
         codigo = respuesta.status
-        cuerpo = respuesta.read(LIMITE_CUERPO) if "contiene" in o else b""
+        lee_cuerpo = "contiene" in o or "campo_fecha" in o
+        cuerpo = respuesta.read(LIMITE_CUERPO) if lee_cuerpo else b""
         servidor = respuesta.headers.get("Server", "")
         url_final = respuesta.geturl()
     ms = round((time.monotonic() - inicio) * 1000)
@@ -59,7 +70,48 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         return Resultado(False, f"HTTP {codigo}", ms, datos)
     if "contiene" in o and o["contiene"].encode() not in cuerpo:
         return Resultado(False, f"HTTP {codigo}, falta el texto esperado", ms, datos)
+    if "campo_fecha" in o:
+        return _comprobar_fecha(o["campo_fecha"], o["max_dias"], cuerpo, codigo, ms, datos)
     return Resultado(True, f"HTTP {codigo}", ms, datos)
+
+
+def _comprobar_fecha(campo: str, max_dias: int, cuerpo: bytes, codigo: int, ms: int,
+                     datos: dict[str, str]) -> Resultado:
+    valor = _valor_json(cuerpo, campo)
+    fecha = _leer_fecha(valor)
+    if fecha is None:
+        return Resultado(False, f"HTTP {codigo}, sin fecha en «{campo}»", ms, datos)
+    dias = (datetime.now(timezone.utc).date() - fecha).days
+    datos[f"«{campo}»"] = f"{valor} (hace {dias} días)"
+    if dias > max_dias:
+        return Resultado(False, f"«{campo}» de hace {dias} días (máximo {max_dias})", ms, datos)
+    return Resultado(True, f"HTTP {codigo}", ms, datos)
+
+
+def _valor_json(cuerpo: bytes, campo: str):
+    """`campo` admite rutas con puntos para objetos anidados: «version.fecha»."""
+    try:
+        valor = json.loads(cuerpo)
+    except ValueError:
+        return None
+    for parte in campo.split("."):
+        if not isinstance(valor, dict):
+            return None
+        valor = valor.get(parte)
+    return valor
+
+
+def _leer_fecha(valor) -> date | None:
+    """Fecha ISO (2026-10-26, con o sin hora) o versión por fecha (2026.10.26, 2026.10.26.1)."""
+    if not isinstance(valor, str):
+        return None
+    m = re.match(r"(\d{4})[.-](\d{1,2})[.-](\d{1,2})", valor.strip())
+    if not m:
+        return None
+    try:
+        return date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return None
 
 
 def _codigo_esperado(codigo: int, esperado) -> bool:
@@ -113,6 +165,10 @@ TIPO = Tipo(
               ayuda="Vacío: cualquier 2xx o 3xx. Ejemplo: 200, 401"),
         Campo("contiene", "Texto que debe aparecer", ayuda="Opcional"),
         Campo("verificar_tls", "Verificar el certificado TLS", "booleano", defecto=True),
+        Campo("campo_fecha", "Campo JSON con una fecha",
+              ayuda="Opcional. Ejemplo: version.fecha. Vale una fecha ISO o una versión como 2026.10.26"),
+        Campo("max_dias", "Antigüedad máxima de esa fecha (días)", "entero",
+              ayuda="Junto con el campo anterior: falla si la fecha es más antigua"),
     ),
     comprobar=_comprobar,
     mide_latencia=True,

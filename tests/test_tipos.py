@@ -41,6 +41,31 @@ class TestHttp(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn("falta el texto", r.detalle)
 
+    def test_fecha_en_json(self):
+        from datetime import date, timedelta
+        hace = lambda dias: (date.today() - timedelta(days=dias)).isoformat()
+        opciones = {"url": self.s.url, "campo_fecha": "version", "max_dias": 30}
+        self.s.cuerpo = ('{"version": "%s"}' % hace(3).replace("-", ".")).encode()
+        r = ejecutar("http", opciones, CTX)
+        self.assertTrue(r.ok)
+        self.assertIn("hace 3 días", r.datos["«version»"])
+        self.s.cuerpo = ('{"version": "%s"}' % hace(40).replace("-", ".")).encode()
+        r = ejecutar("http", opciones, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "«version» de hace 40 días (máximo 30)"))
+        # rutas con puntos y fechas ISO con hora
+        self.s.cuerpo = ('{"datos": {"fecha": "%sT10:00:00Z"}}' % hace(1)).encode()
+        self.assertTrue(ejecutar("http", {**opciones, "campo_fecha": "datos.fecha"}, CTX).ok)
+        for cuerpo in (b"no es json", b'{"version": "estable"}', b'{"otro": 1}', b'{"version": "2026.13.40"}'):
+            self.s.cuerpo = cuerpo
+            r = ejecutar("http", opciones, CTX)
+            self.assertEqual((r.ok, r.detalle), (False, "HTTP 200, sin fecha en «version»"))
+
+    def test_fecha_necesita_los_dos_campos(self):
+        with self.assertRaises(ErrorValidacion):
+            TIPOS["http"].validar_opciones({"url": "https://x.example/", "campo_fecha": "f"})
+        with self.assertRaises(ErrorValidacion):
+            TIPOS["http"].validar_opciones({"url": "https://x.example/", "campo_fecha": "f", "max_dias": 0})
+
     def test_conexion_rechazada_sin_revelar_la_direccion(self):
         r = ejecutar("http", {"url": f"http://127.0.0.1:{puerto_cerrado()}/"}, CTX)
         self.assertEqual((r.ok, r.detalle), (False, "conexión rechazada"))

@@ -39,6 +39,12 @@ class TestExplicaciones(unittest.TestCase):
         self.assertIn("Códigos esperados", explicar(c, "HTTP 401").hacer[0])
         self.assertIn("«raro»", explicar(c, "raro").significa)
 
+    def test_fecha_antigua(self):
+        c = comprobacion("http", url="http://127.0.0.1:8080/estado", campo_fecha="version", max_dias=30)
+        self.assertIn("«version» no tiene más de 30 días", que_se_comprueba(c, General()))
+        self.assertIn("actualizarse solo", explicar(c, "«version» de hace 38 días (máximo 30)").significa)
+        self.assertIn("no está el dato", explicar(c, "HTTP 200, sin fecha en «version»").significa)
+
     def test_fallos_docker(self):
         c = comprobacion("docker", proyecto="mi app")
         x = explicar(c, "worker: exited (código 137)")

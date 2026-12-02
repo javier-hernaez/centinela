@@ -50,6 +50,8 @@ def que_se_comprueba(c: Comprobacion, g: General) -> str:
         texto = f"Se abre {cada}; bien si contesta {esperado} en menos de {g.tiempo_maximo:g} s"
         if o.get("contiene"):
             texto += " y contiene el texto esperado"
+        if o.get("campo_fecha"):
+            texto += f", y si «{o['campo_fecha']}» no tiene más de {o.get('max_dias')} días"
         texto += ". "
         if es_local(o.get("url", "")):
             texto += "Dirección interna: prueba la app sin pasar por internet."
@@ -132,10 +134,20 @@ def _http(detalle: str) -> Explicacion | None:
         return Explicacion(
             "Ha fallado la conexión segura (HTTPS) antes de llegar a la página.",
             ["Revisa la configuración HTTPS del proxy o del túnel."])
+    if re.match(r"«.+» de hace \d+ días", detalle):
+        return Explicacion(
+            "La app responde, pero la fecha que da en ese dato es más antigua de lo permitido: algo "
+            "que debería actualizarse solo (una dependencia, una sincronización) lleva tiempo parado.",
+            ["Mira por qué no se ha actualizado: la tarea que lo hace, el CI o la imagen desplegada."])
     m = re.match(r"HTTP (\d{3})(.*)", detalle)
     if not m:
         return None
     codigo, resto = int(m.group(1)), m.group(2)
+    if "sin fecha en «" in resto:
+        return Explicacion(
+            f"La página responde (código {codigo}), pero en la respuesta no está el dato con la fecha "
+            "que se vigila, o no es una fecha.",
+            ["Abre la dirección y comprueba el nombre del campo en «campo_fecha»."])
     if "falta el texto esperado" in resto:
         return Explicacion(
             f"La página responde (código {codigo}), pero no contiene el texto que debería: puede "
