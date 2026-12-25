@@ -4,6 +4,7 @@ import stat
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -42,8 +43,9 @@ class TestHttp(unittest.TestCase):
         self.assertIn("falta el texto", r.detalle)
 
     def test_fecha_en_json(self):
-        from datetime import date, timedelta
-        hace = lambda dias: (date.today() - timedelta(days=dias)).isoformat()
+        # En UTC, como la comprobación: con la fecha local fallaba entre las 0:00 y la 1:00 o las 2:00.
+        hoy = datetime.now(timezone.utc).date()
+        hace = lambda dias: (hoy - timedelta(days=dias)).isoformat()
         opciones = {"url": self.s.url, "campo_fecha": "version", "max_dias": 30}
         self.s.cuerpo = ('{"version": "%s"}' % hace(3).replace("-", ".")).encode()
         r = ejecutar("http", opciones, CTX)
