@@ -8,6 +8,7 @@
 - `arranques`: cada vez que arranca Centinela, y cuándo se encendió el
   servidor en ese momento. Sirve para explicar los huecos del historial:
   si el servidor se reinició en medio, estuvo apagado.
+- `latidos`: el último aviso de cada tarea vigilada por latido.
 
 Las claves son las de las comprobaciones (`app/comprobación`); además, cada
 ronda guarda una fila por app (`app`, correcta si lo están todas sus
@@ -22,6 +23,8 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from .tipos import Latido
 
 RETENCION_MUESTRAS = 7 * 86400
 RETENCION_HORAS = 400 * 86400
@@ -60,6 +63,13 @@ CREATE INDEX IF NOT EXISTS incidentes_clave_inicio ON incidentes (clave, inicio)
 CREATE TABLE IF NOT EXISTS arranques (
     inicio   INTEGER PRIMARY KEY,   -- cuándo arrancó Centinela
     servidor INTEGER                -- cuándo se había encendido el servidor
+);
+
+CREATE TABLE IF NOT EXISTS latidos (
+    huella  TEXT    PRIMARY KEY,    -- SHA-256 de la clave: la clave no se guarda
+    ts      INTEGER NOT NULL,
+    ok      INTEGER NOT NULL,
+    mensaje TEXT    NOT NULL DEFAULT ''
 );
 """
 
@@ -155,12 +165,18 @@ class Almacen:
             self._db.execute("INSERT OR REPLACE INTO arranques (inicio, servidor) VALUES (?, ?)",
                              (inicio, servidor))
 
+    def registrar_latido(self, huella: str, latido: Latido) -> None:
+        with self._cerrojo:
+            self._db.execute("INSERT OR REPLACE INTO latidos (huella, ts, ok, mensaje) VALUES (?, ?, ?, ?)",
+                             (huella, latido.ts, int(latido.ok), latido.mensaje))
+
     def purgar(self, ahora: int) -> None:
         with self._cerrojo:
             self._db.execute("DELETE FROM muestras WHERE ts < ?", (ahora - RETENCION_MUESTRAS,))
             self._db.execute("DELETE FROM horas WHERE hora < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM incidentes WHERE fin < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM arranques WHERE inicio < ?", (ahora - RETENCION_HORAS,))
+            self._db.execute("DELETE FROM latidos WHERE ts < ?", (ahora - RETENCION_HORAS,))
 
     # --- lectura -----------------------------------------------------------
 
@@ -308,6 +324,10 @@ class Almacen:
                 causa = "desconocida"
             paradas.append(Parada(inicio, fin, causa))
         return paradas
+
+    def latido(self, huella: str) -> Latido | None:
+        filas = self._consulta("SELECT ts, ok, mensaje FROM latidos WHERE huella = ?", (huella,))
+        return Latido(filas[0][0], bool(filas[0][1]), filas[0][2]) if filas else None
 
     def primera_ronda(self) -> int | None:
         (ts,), = self._consulta("SELECT MIN(ts) FROM muestras WHERE clave = ?", (GLOBAL,))

@@ -58,7 +58,9 @@ APPS = {
         "descripcion": "Copia nocturna cifrada fuera del servidor",
         "comprobacion": [{"nombre": "última copia", "tipo": "fichero",
                           "ruta": "/var/lib/copias/estado.json", "horas_maximas": 36,
-                          "contiene": '"resultado": "ok"'}]},
+                          "contiene": '"resultado": "ok"'},
+                         {"nombre": "limpieza semanal", "tipo": "latido",
+                          "clave": "demo-limpieza-semanal", "cada_minutos": 10080}]},
 }
 
 # Latencia típica (ms) de cada comprobación que mide latencia.
@@ -165,6 +167,9 @@ def _simular(tipo: str, opciones: dict, ctx: Contexto) -> Resultado:
         return Resultado(True, "actualizado hace 7 h", ms, {
             "Modificado": time.strftime("%Y-%m-%d 04:12"), "resultado": "ok",
             "Copiado": "5,1 GB", "Nuevo": "38 MB", "Duración": "4 min"})
+    if tipo == "latido":
+        return Resultado(True, "último latido hace 2 días", ms, {
+            "Último latido": time.strftime("%Y-%m-%d 05:30", time.localtime(time.time() - 2 * 86400))})
     return Resultado(True, "puerto abierto", ms)
 
 

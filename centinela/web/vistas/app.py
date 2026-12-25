@@ -6,7 +6,7 @@ import time
 from html import escape as e
 
 from ...config import App, Comprobacion
-from ...explicaciones import cuando_se_da_por_caida, explicar, que_se_comprueba
+from ...explicaciones import como_avisar, cuando_se_da_por_caida, explicar, que_se_comprueba
 from ...tipos import TIPOS
 from .. import graficos
 from ..formato import duracion, fecha_hora, hace, ms, porcentaje
@@ -119,6 +119,11 @@ def tarjeta_comprobacion(v: Vista, app: App, c: Comprobacion, periodo: str,
             tecnico += ('<details><summary>Últimos fallos</summary><ul class="fallos">'
                         + "".join(f"<li>{fecha_hora(ts)} · {e(d)}</li>" for ts, d in fallos)
                         + "</ul></details>")
+        if avisar := como_avisar(c, v.config.general):
+            tecnico += ('<details><summary>Cómo avisar desde la tarea</summary>'
+                        '<p class="suave">Cambia «mi-tarea» por la orden que se ejecuta. Desde otra máquina, '
+                        'usa la dirección pública de Centinela.</p>'
+                        + "".join(f"<pre><code>{e(o)}</code></pre>" for o in avisar) + "</details>")
         ordenes = explicar(c, "").ordenes
         if ordenes:
             tecnico += ('<details><summary>Para investigar en el servidor</summary>'

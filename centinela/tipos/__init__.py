@@ -33,9 +33,18 @@ class Resultado:
 
 
 @dataclass(frozen=True)
+class Latido:
+    ts: int
+    ok: bool
+    mensaje: str = ""
+
+
+@dataclass(frozen=True)
 class Contexto:
     tiempo_maximo: float
     socket_docker: str
+    # Último latido recibido con una clave (por su huella; ver tipos/latido.py).
+    latido: Callable[[str], Latido | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,8 @@ class Campo:
     obligatorio: bool = False
     ayuda: str = ""
     defecto: Any = None
+    # Valor propuesto al crear una comprobación desde la web (p. ej. una clave al azar).
+    generar: Callable[[], str] | None = None
 
     def convertir(self, valor: Any) -> Any:
         """Valida un valor leído del TOML (ya tipado)."""
@@ -122,7 +133,7 @@ class Tipo:
         return limpias
 
 
-MODULOS = ("http", "tcp", "docker", "systemd", "fichero")
+MODULOS = ("http", "tcp", "docker", "systemd", "fichero", "latido")
 
 
 def _cargar() -> dict[str, Tipo]:

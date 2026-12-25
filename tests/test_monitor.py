@@ -167,5 +167,51 @@ class TestMonitor(ConInstancia):
         self.assertIsNotNone(self.m.ultima_ronda)
 
 
+LATIDO = """
+nombre = "Copias"
+[[comprobacion]]
+nombre = "nocturna"
+tipo = "latido"
+clave = "clave-de-la-copia"
+cada_minutos = 60
+"""
+
+
+class TestLatido(ConInstancia):
+    def setUp(self):
+        super().setUp()
+        self.escribir_app("copias", LATIDO)
+        self.almacen = Almacen(self.rutas.base_de_datos)
+        self.addCleanup(self.almacen.cerrar)
+        self.m = Monitor(self.rutas, self.almacen)
+
+    def detalle(self):
+        self.m.ronda()
+        s = self.m.seguimiento("copias/nocturna")
+        return s.resultado.ok, s.resultado.detalle
+
+    def envejecer(self, minutos):
+        self.almacen._db.execute("UPDATE latidos SET ts = ts - ?", (minutos * 60,))
+
+    def test_ciclo_completo(self):
+        self.assertEqual(self.detalle(), (True, "esperando el primer latido"))
+        self.assertFalse(self.m.latido("otra-clave-distinta", True))
+        self.assertTrue(self.m.latido("clave-de-la-copia", True))
+        self.assertEqual(self.detalle(), (True, "último latido hace 0 min"))
+        self.envejecer(65)              # dentro del margen de 10 min
+        self.assertTrue(self.detalle()[0])
+        self.envejecer(10)
+        self.assertEqual(self.detalle(), (False, "sin latido desde hace 1 h"))
+        self.m.latido("clave-de-la-copia", False, "disco lleno")
+        self.assertEqual(self.detalle(), (False, "la tarea avisó de un error"))
+        self.assertEqual(self.m.seguimiento("copias/nocturna").resultado.datos["Mensaje"], "disco lleno")
+        self.m.latido("clave-de-la-copia", True)
+        self.assertTrue(self.detalle()[0])
+
+    def test_la_clave_no_se_guarda_en_la_base_de_datos(self):
+        self.m.latido("clave-de-la-copia", True)
+        self.assertNotIn("clave-de-la-copia", str(self.almacen._consulta("SELECT * FROM latidos")))
+
+
 if __name__ == "__main__":
     unittest.main()

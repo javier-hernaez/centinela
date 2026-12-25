@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 import time
@@ -13,7 +14,8 @@ from typing import Callable
 from . import tipos
 from .almacen import GLOBAL, Almacen
 from .config import Comprobacion, Config, ErrorConfig, Rutas, cargar
-from .tipos import Contexto, Resultado
+from .tipos import Contexto, Latido, Resultado
+from .tipos.latido import huella
 
 log = logging.getLogger("centinela")
 
@@ -138,12 +140,23 @@ class Monitor:
         ahora = time.time() if ahora is None else ahora
         return arranque is not None and ahora - arranque < self.config.general.gracia_arranque
 
+    def latido(self, clave: str, ok: bool, mensaje: str = "") -> bool:
+        """Anota el aviso de una tarea. False si ninguna comprobación tiene esa clave."""
+        conocidas = [c.opciones["clave"] for c in self.config.vigiladas() if c.tipo == "latido"]
+        # Se comparan todas y en tiempo constante: la respuesta no da pistas de la clave.
+        if not any([hmac.compare_digest(x.encode(), clave.encode()) for x in conocidas]):
+            return False
+        self.almacen.registrar_latido(huella(clave), Latido(int(time.time()), ok, mensaje[:200]))
+        return True
+
+    # --- una ronda ---------------------------------------------------------
+
     def ronda(self) -> None:
         inicio = time.monotonic()
         config = self.config
         g = config.general
         vigiladas = config.vigiladas()
-        ctx = Contexto(g.tiempo_maximo, g.docker)
+        ctx = Contexto(g.tiempo_maximo, g.docker, self.almacen.latido)
         resultados: dict[str, Resultado] = {}
         if vigiladas:
             with ThreadPoolExecutor(max_workers=min(16, len(vigiladas))) as pool:

@@ -332,6 +332,21 @@ class TestAdministrar(ConServidor):
         self.assertFalse((self.rutas.apps / "web.toml").exists())
         self.assertIsNone(self.monitor.config.app("web"))
 
+    def test_latido_de_una_tarea(self):
+        formulario = self.c.get("/app/web/nueva?tipo=latido")[1]
+        clave = re.search(r'name="o_clave" value="([\w-]{32})"', formulario).group(1)
+        self.post("/app/web/nueva?tipo=latido",
+                  {"nombre": "tarea", "o_clave": clave, "o_cada_minutos": "60", "o_margen_minutos": "10"})
+        self.assertIn(f"/latido/{clave}", self.c.get("/app/web")[1])
+
+        tarea = Cliente(self.c.puerto)  # sin sesión, como un cron
+        self.assertEqual(tarea.get(f"/latido/{clave}")[:2], (200, "ok\n"))
+        self.assertEqual(tarea.post(f"/latido/{clave}/fallo", {"mensaje": "disco\nlleno"})[0], 200)
+        [(ok, mensaje)] = self.almacen._consulta("SELECT ok, mensaje FROM latidos")
+        self.assertEqual((ok, mensaje), (0, "disco lleno"))
+        self.assertEqual(tarea.get("/latido/una-clave-que-no-existe")[0], 404)
+        self.assertEqual(tarea.get("/latido/")[0], 404)
+
     def test_descubrir_sin_docker(self):
         self.rutas.general.write_text('[general]\ndocker = "/no/existe.sock"\n')
         self.monitor.recargar(forzar=True)

@@ -101,10 +101,28 @@ rechazan, para que una errata no pase desapercibida.
 | `systemd` | la unidad está activa                                                        | `unidad`, `usuario` |
 | `fichero` | el fichero se ha modificado hace menos de `horas_maximas` (26 por defecto) y contiene el texto pedido. Si es JSON, sus valores se ven en el detalle | `ruta`, `horas_maximas`, `contiene` |
 
+| `latido`  | la propia tarea ha avisado hace menos de `cada_minutos` (más `margen_minutos`, 10 por defecto) | `clave`, `cada_minutos`, `margen_minutos` |
+
 Una comprobación tiene que fallar dos rondas seguidas (configurable) para
 abrir un incidente: así un fallo suelto no da una falsa alarma. Los incidentes
 sobreviven a los reinicios de Centinela. El panel solo enseña los que siguen
 abiertos; los resueltos cuentan para la disponibilidad, pero no se listan.
+
+### Tareas que avisan ellas mismas
+
+Para una tarea programada en otra máquina, o que no deja ningún fichero que
+mirar, está el tipo `latido`: al terminar, la tarea llama a una dirección con
+su clave. Si deja de llamar, salta la alarma; si termina mal, puede avisar sin
+esperar al plazo.
+
+```sh
+mi-tarea && curl -fsS -m 10 --retry 5 http://127.0.0.1:8020/latido/CLAVE \
+         || curl -fsS -m 10 -d "mensaje=disco lleno" http://127.0.0.1:8020/latido/CLAVE/fallo
+```
+
+La web propone una clave al azar al crear la comprobación y enseña la orden ya
+montada. Esa dirección no pide sesión: la clave es el permiso, y solo sirve
+para eso.
 
 ### En el mismo servidor que lo que vigila
 

@@ -78,7 +78,26 @@ def que_se_comprueba(c: Comprobacion, g: General) -> str:
         if o.get("contiene"):
             texto += " Tiene que contener un texto concreto."
         return texto
+    if c.tipo == "latido":
+        return (f"La tarea avisa al terminar. Falla si pasa más de {_minutos(o['cada_minutos'])} sin avisar "
+                f"(con {_minutos(o.get('margen_minutos', 10))} de margen), o si ella misma avisa de un error.")
     return ""
+
+
+def _minutos(n: int) -> str:
+    for minutos, nombre in ((1440, "día" if n == 1440 else "días"), (60, "h")):
+        if n and n % minutos == 0:
+            return f"{n // minutos} {nombre}"
+    return f"{n} min"
+
+
+def como_avisar(c: Comprobacion, g: General) -> list[str]:
+    """Órdenes para poner al final de una tarea vigilada por latido (llevan su clave)."""
+    if c.tipo != "latido":
+        return []
+    host = "127.0.0.1" if g.host in ("0.0.0.0", "::") else g.host
+    url = f"http://{f'[{host}]' if ':' in host else host}:{g.puerto}/latido/{c.opciones['clave']}"
+    return [f"mi-tarea && curl -fsS -m 10 --retry 5 -o /dev/null {url} \\\n  || curl -fsS -m 10 -o /dev/null {url}/fallo"]
 
 
 def cuando_se_da_por_caida(g: General) -> str:
@@ -92,7 +111,7 @@ def cuando_se_da_por_caida(g: General) -> str:
 
 def explicar(c: Comprobacion, detalle: str) -> Explicacion:
     base = {"http": _http, "tcp": _tcp, "docker": _docker, "systemd": _systemd,
-            "fichero": _fichero}.get(c.tipo)
+            "fichero": _fichero, "latido": _latido}.get(c.tipo)
     e = base(detalle) if base else None
     if e is None:
         e = Explicacion(f"La comprobación ha fallado con este mensaje: «{detalle}».")
@@ -348,6 +367,19 @@ def _fichero(detalle: str) -> Explicacion | None:
     if detalle == "permiso denegado":
         return Explicacion("Centinela no tiene permiso para leer el fichero.",
                            ["Revisa los permisos del fichero y de sus carpetas."])
+    return None
+
+
+def _latido(detalle: str) -> Explicacion | None:
+    if detalle.startswith("sin latido"):
+        return Explicacion(
+            "La tarea lleva demasiado tiempo sin avisar: no se ha ejecutado, se ha quedado colgada o ha "
+            "terminado mal antes de llegar al aviso.",
+            ["Comprueba que la tarea programada siga activa y mira su registro.",
+             "Si la tarea va bien, comprueba que desde donde se ejecuta se llegue a Centinela."])
+    if detalle == "la tarea avisó de un error":
+        return Explicacion("La tarea se ha ejecutado, pero ha terminado con un error y ha avisado de ello.",
+                           ["Mira el registro de la tarea. Se da por resuelto con el próximo aviso bueno."])
     return None
 
 

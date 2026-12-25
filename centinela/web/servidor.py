@@ -29,6 +29,8 @@ TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
 ESTATICOS_PUBLICOS = ("estilos.css", "icono.svg", "icono-180.png", "icono-192.png",
                       "icono-512.png", "manifest.webmanifest")
 SIEMPRE_ABIERTAS = {"/estado", "/entrar", *(f"/{n}" for n in ESTATICOS_PUBLICOS)}
+# Lo llaman tareas programadas, sin sesión: la clave de la propia dirección es el permiso.
+PREFIJO_LATIDO = "/latido/"
 CSP = ("default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
@@ -72,6 +74,7 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
             partes = urllib.parse.urlsplit(self.path)
             self.ruta = partes.path
             self.consulta = urllib.parse.parse_qs(partes.query)
+            self.formulario: dict[str, list[str]] = {}
             self.sesion = self._leer_cookie()
             self.admin = auth.sesion_valida(self.sesion)
             self.vista = Vista(monitor, self.admin,
@@ -87,14 +90,15 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
                              con_cuerpo)
 
         def _encaminar(self, metodo: str):
-            if self.ruta not in SIEMPRE_ABIERTAS and not self.admin \
+            abierta = self.ruta in SIEMPRE_ABIERTAS or self.ruta.startswith(PREFIJO_LATIDO)
+            if not abierta and not self.admin \
                     and not monitor.config.general.panel_publico:
                 raise redirigir("/entrar")
             for metodo_ruta, patron, funcion, requiere_admin in rutas:
                 m = patron.fullmatch(self.ruta)
                 if metodo_ruta != metodo or not m:
                     continue
-                argumentos = [urllib.parse.unquote(g) for g in m.groups()]
+                argumentos = [None if g is None else urllib.parse.unquote(g) for g in m.groups()]
                 if metodo == "POST":
                     self.formulario = self._leer_formulario()
                 if requiere_admin:
@@ -197,6 +201,15 @@ def _rutas():
         ruta = ESTATICOS / nombre
         raise Respuesta(200, ruta.read_bytes(), {"Cache-Control": "public, max-age=86400"},
                         tipo=TIPOS_ESTATICOS[ruta.suffix])
+
+    def latido(h, clave, fallo=None):
+        mensaje = " ".join((h.campo("mensaje") or "").split())
+        if not h.vista.monitor.latido(clave, ok=fallo is None, mensaje=mensaje):
+            raise Respuesta(404, "clave desconocida\n", tipo="text/plain; charset=utf-8")
+        raise Respuesta(200, "ok\n", tipo="text/plain; charset=utf-8")
+
+    for metodo in ("GET", "POST"):
+        r(metodo, rf"{PREFIJO_LATIDO}{SEGMENTO}(/fallo)?")(latido)
 
     @r("GET", r"/")
     def panel(h):
@@ -332,7 +345,8 @@ def _rutas():
         tipo = (h.consulta.get("tipo") or [None])[0]
         if tipo not in TIPOS:
             raise Respuesta(200, vistas.elegir_tipo(h.vista, app))
-        raise Respuesta(200, vistas.form_comprobacion(h.vista, app, TIPOS[tipo], {}, []))
+        propuestos = {f"o_{c.nombre}": c.generar() for c in TIPOS[tipo].campos if c.generar}
+        raise Respuesta(200, vistas.form_comprobacion(h.vista, app, TIPOS[tipo], propuestos, []))
 
     @r("POST", rf"/app/{SEGMENTO}/nueva", admin=True)
     def nueva_comprobacion_post(h, app_id):
