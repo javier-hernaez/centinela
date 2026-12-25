@@ -95,7 +95,7 @@ rechazan, para que una errata no pase desapercibida.
 
 | tipo      | correcto si…                                                                | opciones |
 |-----------|------------------------------------------------------------------------------|----------|
-| `http`    | la URL responde 2xx/3xx (o el código indicado), contiene el texto pedido y, si se pide, una fecha de su JSON no pasa de cierta antigüedad | `url`, `estado_esperado`, `contiene`, `verificar_tls`, `campo_fecha`, `max_dias` |
+| `http`    | la URL responde 2xx/3xx (o el código indicado) y cumple lo que se le pida además: un texto, un valor de su JSON, una fecha de su JSON no muy antigua, un tiempo de respuesta máximo o días de validez del certificado | `url`, `estado_esperado`, `contiene`, `verificar_tls`, `campo_json`, `valor_json`, `campo_fecha`, `max_dias`, `latencia_maxima` (ms), `dias_certificado` |
 | `docker`  | el contenedor, o todos los de un proyecto de Compose, están en marcha y sanos | `contenedor` o `proyecto`, `ignorar` |
 | `tcp`     | el puerto acepta conexiones                                                  | `host`, `puerto` |
 | `systemd` | la unidad está activa                                                        | `unidad`, `usuario` |

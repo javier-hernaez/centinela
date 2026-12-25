@@ -1,7 +1,9 @@
 """Comprobación HTTP(S): la página responde con el código esperado.
 
-Opcionalmente lee una fecha de la respuesta JSON y falla si es demasiado antigua: sirve para saber
-que algo que debería actualizarse solo (una dependencia, una sincronización) lleva tiempo parado.
+Opcionalmente mira más cosas de la misma respuesta: un texto, un valor de su JSON, lo que ha tardado,
+los días que le quedan al certificado o una fecha del JSON que no debería ser demasiado antigua. Esto
+último sirve para saber que algo que debería actualizarse solo (una dependencia, una sincronización)
+lleva tiempo parado.
 """
 
 from __future__ import annotations
@@ -36,6 +38,15 @@ def _validar(o: dict) -> None:
         raise ErrorValidacion("«campo_fecha» y «max_dias» van juntos")
     if o.get("max_dias", 1) < 1:
         raise ErrorValidacion("«max_dias» tiene que ser 1 o más")
+    if ("campo_json" in o) != ("valor_json" in o):
+        raise ErrorValidacion("«campo_json» y «valor_json» van juntos")
+    if o.get("latencia_maxima", 1) < 1:
+        raise ErrorValidacion("«latencia_maxima» tiene que ser 1 o más")
+    if "dias_certificado" in o:
+        if o["dias_certificado"] < 1:
+            raise ErrorValidacion("«dias_certificado» tiene que ser 1 o más")
+        if partes.scheme != "https" or o.get("verificar_tls", True) is False:
+            raise ErrorValidacion("«dias_certificado» necesita una URL https:// y verificar el certificado")
 
 
 def _comprobar(o: dict, ctx: Contexto) -> Resultado:
@@ -51,7 +62,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         respuesta = e
     with respuesta:
         codigo = respuesta.status
-        lee_cuerpo = "contiene" in o or "campo_fecha" in o
+        lee_cuerpo = any(k in o for k in ("contiene", "campo_fecha", "campo_json"))
         cuerpo = respuesta.read(LIMITE_CUERPO) if lee_cuerpo else b""
         servidor = respuesta.headers.get("Server", "")
         url_final = respuesta.geturl()
@@ -63,13 +74,25 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     if url_final != o["url"]:
         datos["Redirige a"] = url_final
     partes = urllib.parse.urlsplit(o["url"])
+    dias_certificado = None
     if partes.scheme == "https" and o.get("verificar_tls", True):
-        datos.update(_datos_certificado(partes.hostname, partes.port or 443, ctx.tiempo_maximo))
+        dias_certificado, del_certificado = _datos_certificado(
+            partes.hostname, partes.port or 443, ctx.tiempo_maximo)
+        datos.update(del_certificado)
 
     if not _codigo_esperado(codigo, o.get("estado_esperado")):
         return Resultado(False, f"HTTP {codigo}", ms, datos)
     if "contiene" in o and o["contiene"].encode() not in cuerpo:
         return Resultado(False, f"HTTP {codigo}, falta el texto esperado", ms, datos)
+    if "campo_json" in o:
+        valor = _como_texto(_valor_json(cuerpo, o["campo_json"]))
+        datos[f"«{o['campo_json']}»"] = "no está" if valor is None else valor[:80]
+        if valor != o["valor_json"]:
+            return Resultado(False, f"HTTP {codigo}, «{o['campo_json']}» no vale lo esperado", ms, datos)
+    if dias_certificado is not None and dias_certificado < o.get("dias_certificado", 0):
+        return Resultado(False, f"el certificado caduca en {dias_certificado} días", ms, datos)
+    if ms > o.get("latencia_maxima", ms):
+        return Resultado(False, f"HTTP {codigo}, lenta: {ms} ms (máximo {o['latencia_maxima']})", ms, datos)
     if "campo_fecha" in o:
         return _comprobar_fecha(o["campo_fecha"], o["max_dias"], cuerpo, codigo, ms, datos)
     return Resultado(True, f"HTTP {codigo}", ms, datos)
@@ -89,16 +112,26 @@ def _comprobar_fecha(campo: str, max_dias: int, cuerpo: bytes, codigo: int, ms: 
 
 
 def _valor_json(cuerpo: bytes, campo: str):
-    """`campo` admite rutas con puntos para objetos anidados: «version.fecha»."""
+    """`campo` admite rutas con puntos para objetos y listas: «version.fecha», «servicios.0.estado»."""
     try:
         valor = json.loads(cuerpo)
     except ValueError:
         return None
     for parte in campo.split("."):
-        if not isinstance(valor, dict):
+        if isinstance(valor, dict):
+            valor = valor.get(parte)
+        elif isinstance(valor, list) and parte.isdecimal() and int(parte) < len(valor):
+            valor = valor[int(parte)]
+        else:
             return None
-        valor = valor.get(parte)
     return valor
+
+
+def _como_texto(valor) -> str | None:
+    """Un valor simple del JSON tal como se escribe en la configuración."""
+    if isinstance(valor, bool):
+        return "true" if valor else "false"
+    return str(valor) if isinstance(valor, (str, int, float)) else None
 
 
 def _leer_fecha(valor) -> date | None:
@@ -120,7 +153,8 @@ def _codigo_esperado(codigo: int, esperado) -> bool:
     return codigo in esperado
 
 
-def _datos_certificado(host: str, puerto: int, tiempo_maximo: float) -> dict[str, str]:
+def _datos_certificado(host: str, puerto: int, tiempo_maximo: float) -> tuple[int | None, dict[str, str]]:
+    """Días que le quedan (None si no se ha podido leer) y lo que se enseña en el panel."""
     clave = (host, puerto)
     ahora = time.time()
     with _cerrojo_tls:
@@ -135,14 +169,14 @@ def _datos_certificado(host: str, puerto: int, tiempo_maximo: float) -> dict[str
             _cache_tls[clave] = guardado
     _, caduca, emisor = guardado
     if caduca is None:
-        return {}
+        return None, {}
     dias = (caduca - datetime.now(timezone.utc)).days
     datos = {"Certificado": f"caduca en {dias} días ({caduca:%Y-%m-%d})"}
     if dias < DIAS_AVISO_TLS:
         datos["Certificado"] += " ⚠"
     if emisor:
         datos["Emisor"] = emisor
-    return datos
+    return dias, datos
 
 
 def _leer_certificado(host: str, puerto: int, tiempo_maximo: float):
@@ -169,6 +203,13 @@ TIPO = Tipo(
               ayuda="Opcional. Ejemplo: version.fecha. Vale una fecha ISO o una versión como 2026.10.26"),
         Campo("max_dias", "Antigüedad máxima de esa fecha (días)", "entero",
               ayuda="Junto con el campo anterior: falla si la fecha es más antigua"),
+        Campo("campo_json", "Campo JSON que comprobar",
+              ayuda="Opcional. Ejemplo: estado, o servicios.0.estado"),
+        Campo("valor_json", "Valor que debe tener ese campo", ayuda="Ejemplo: ok, true, 3"),
+        Campo("latencia_maxima", "Respuesta más lenta admitida (ms)", "entero",
+              ayuda="Opcional. Falla si tarda más, aunque responda bien"),
+        Campo("dias_certificado", "Avisar si al certificado le quedan menos de (días)", "entero",
+              ayuda="Opcional. Ejemplo: 14"),
     ),
     comprobar=_comprobar,
     mide_latencia=True,

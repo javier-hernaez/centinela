@@ -52,6 +52,12 @@ def que_se_comprueba(c: Comprobacion, g: General) -> str:
             texto += " y contiene el texto esperado"
         if o.get("campo_fecha"):
             texto += f", y si «{o['campo_fecha']}» no tiene más de {o.get('max_dias')} días"
+        if o.get("campo_json"):
+            texto += f", con «{o['campo_json']}» = «{o['valor_json']}»"
+        if o.get("latencia_maxima"):
+            texto += f", en {o['latencia_maxima']} ms como mucho"
+        if o.get("dias_certificado"):
+            texto += f", y si al certificado le quedan al menos {o['dias_certificado']} días"
         texto += ". "
         if es_local(o.get("url", "")):
             texto += "Dirección interna: prueba la app sin pasar por internet."
@@ -139,6 +145,11 @@ def _http(detalle: str) -> Explicacion | None:
             "La app responde, pero la fecha que da en ese dato es más antigua de lo permitido: algo "
             "que debería actualizarse solo (una dependencia, una sincronización) lleva tiempo parado.",
             ["Mira por qué no se ha actualizado: la tarea que lo hace, el CI o la imagen desplegada."])
+    if detalle.startswith("el certificado caduca"):
+        return Explicacion(
+            "La página responde, pero su certificado HTTPS está a punto de caducar. Cuando caduque, los "
+            "navegadores la bloquearán con un aviso de seguridad.",
+            ["Mira por qué no se ha renovado solo (certbot, el proxy…) y renuévalo a mano si hace falta."])
     m = re.match(r"HTTP (\d{3})(.*)", detalle)
     if not m:
         return None
@@ -148,6 +159,16 @@ def _http(detalle: str) -> Explicacion | None:
             f"La página responde (código {codigo}), pero en la respuesta no está el dato con la fecha "
             "que se vigila, o no es una fecha.",
             ["Abre la dirección y comprueba el nombre del campo en «campo_fecha»."])
+    if "no vale lo esperado" in resto:
+        return Explicacion(
+            f"La página responde (código {codigo}), pero el dato que se vigila en su respuesta no tiene el "
+            "valor que debería: la propia app está diciendo que algo no va bien.",
+            ["Abre la dirección y mira qué dice; el valor recibido sale en los datos de la comprobación."])
+    if resto.startswith(", lenta"):
+        return Explicacion(
+            "La página responde bien, pero tarda más de lo admitido: la app o el servidor van cargados.",
+            ["Mira la carga del servidor y la gráfica de tiempo de respuesta, por si va a más.",
+             "Si siempre ha sido así de lenta, sube el máximo."])
     if "falta el texto esperado" in resto:
         return Explicacion(
             f"La página responde (código {codigo}), pero no contiene el texto que debería: puede "

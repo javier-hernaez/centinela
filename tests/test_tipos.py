@@ -42,6 +42,44 @@ class TestHttp(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn("falta el texto", r.detalle)
 
+    def test_valor_en_json(self):
+        self.s.cuerpo = b'{"estado": "ok", "listo": true, "servicios": [{"n": 3}]}'
+        for campo, valor in (("estado", "ok"), ("listo", "true"), ("servicios.0.n", "3")):
+            self.assertTrue(ejecutar("http", {"url": self.s.url, "campo_json": campo, "valor_json": valor}, CTX).ok)
+        r = ejecutar("http", {"url": self.s.url, "campo_json": "estado", "valor_json": "bien"}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "HTTP 200, «estado» no vale lo esperado"))
+        self.assertEqual(r.datos["«estado»"], "ok")
+        for campo in ("servicios.7.n", "servicios.x", "estado.otro", "servicios"):
+            self.assertFalse(ejecutar("http", {"url": self.s.url, "campo_json": campo, "valor_json": "3"}, CTX).ok)
+
+    def test_latencia_maxima(self):
+        self.assertTrue(ejecutar("http", {"url": self.s.url, "latencia_maxima": 5000}, CTX).ok)
+        with mock.patch("centinela.tipos.http.time.monotonic", side_effect=[0, 0, 1.5, 1.5]):
+            r = ejecutar("http", {"url": self.s.url, "latencia_maxima": 1000}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "HTTP 200, lenta: 1500 ms (máximo 1000)"))
+
+    def test_certificado_a_punto_de_caducar(self):
+        from centinela.tipos import http
+        caduca = datetime.now(timezone.utc) + timedelta(days=9, hours=1)
+        opciones = {"url": "https://ejemplo.test/", "dias_certificado": 14}
+        respuesta = mock.MagicMock(status=200, headers={})
+        respuesta.geturl.return_value = opciones["url"]
+        respuesta.__enter__.return_value = respuesta
+        with mock.patch.object(http, "_leer_certificado", return_value=(caduca, "CA")), \
+                mock.patch.object(http, "_cache_tls", {}), \
+                mock.patch.object(http.urllib.request, "urlopen", return_value=respuesta):
+            r = ejecutar("http", opciones, CTX)
+            self.assertEqual((r.ok, r.detalle), (False, "el certificado caduca en 9 días"))
+            self.assertTrue(ejecutar("http", {**opciones, "dias_certificado": 7}, CTX).ok)
+
+    def test_condiciones_que_no_tienen_sentido(self):
+        url = "https://ejemplo.test/"
+        for malo in ({"url": url, "campo_json": "a"}, {"url": url, "latencia_maxima": 0},
+                     {"url": "http://ejemplo.test/", "dias_certificado": 14},
+                     {"url": url, "verificar_tls": False, "dias_certificado": 14}):
+            with self.subTest(malo), self.assertRaises(ErrorValidacion):
+                TIPOS["http"].validar_opciones(malo)
+
     def test_fecha_en_json(self):
         # En UTC, como la comprobación: con la fecha local fallaba entre las 0:00 y la 1:00 o las 2:00.
         hoy = datetime.now(timezone.utc).date()
