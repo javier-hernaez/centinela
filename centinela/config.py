@@ -19,6 +19,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import mantenimiento
+from .mantenimiento import Ventana
 from .tipos import TIPOS, ErrorValidacion
 
 
@@ -77,6 +79,7 @@ gracia_arranque = 180         # segundos tras encender el servidor sin abrir inc
 panel_publico = false         # true: cualquiera ve el panel (para editar hace falta clave)
 # docker = "/var/run/docker.sock"
 # grupos = ["Aplicaciones", "Webs", "Infraestructura"]   # orden en el panel
+# mantenimiento = ["dom 04:00-05:00"]   # ratos en los que un fallo no abre incidentes
 """
 
 
@@ -109,6 +112,7 @@ class App:
     descripcion: str
     activa: bool
     comprobaciones: tuple[Comprobacion, ...]
+    mantenimiento: tuple[Ventana, ...] = ()
 
     @property
     def vigiladas(self) -> list[Comprobacion]:
@@ -127,6 +131,7 @@ class General:
     panel_publico: bool = False
     docker: str = "/var/run/docker.sock"
     grupos: tuple[str, ...] = ("Aplicaciones", "Webs", "Infraestructura")
+    mantenimiento: tuple[Ventana, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -153,8 +158,8 @@ class Config:
 # --- Lectura ---------------------------------------------------------------
 
 CLAVES_GENERAL = {"escuchar", "intervalo", "fallos_para_alerta", "tiempo_maximo",
-                  "gracia_arranque", "panel_publico", "docker", "grupos"}
-CLAVES_APP = {"nombre", "grupo", "descripcion", "activa", "comprobacion"}
+                  "gracia_arranque", "panel_publico", "docker", "grupos", "mantenimiento"}
+CLAVES_APP = {"nombre", "grupo", "descripcion", "activa", "mantenimiento", "comprobacion"}
 CLAVES_COMPROBACION = {"tipo", "nombre", "activa"}
 ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
@@ -205,6 +210,7 @@ def interpretar_general(datos: dict) -> General:
         panel_publico=_booleano(g, "panel_publico", False, "[general]"),
         docker=str(g.get("docker", "/var/run/docker.sock")),
         grupos=tuple(grupos),
+        mantenimiento=_ventanas(g, "[general]"),
     )
 
 
@@ -244,7 +250,8 @@ def interpretar_app(app_id: str, bruto: dict) -> App:
             raise ErrorConfig(f"comprobación «{nombre_c}» repetida")
         comprobaciones.append(Comprobacion(
             app_id, nombre, nombre_c, tipo, _booleano(c, "activa", True, sitio), opciones))
-    return App(app_id, nombre, grupo, descripcion, activa, tuple(comprobaciones))
+    return App(app_id, nombre, grupo, descripcion, activa, tuple(comprobaciones),
+               _ventanas(bruto, "la app"))
 
 
 def _sin_claves_extra(tabla: dict, permitidas: set[str], sitio: str) -> None:
@@ -262,6 +269,16 @@ def _texto(tabla: dict, clave: str, obligatorio: bool = False, sitio: str = "") 
     if obligatorio and not valor:
         raise ErrorConfig(f"{sitio}: falta «{clave}»")
     return valor
+
+
+def _ventanas(tabla: dict, sitio: str) -> tuple[Ventana, ...]:
+    lista = tabla.get("mantenimiento", [])
+    if not isinstance(lista, list) or not all(isinstance(x, str) for x in lista):
+        raise ErrorConfig(f"{sitio}: «mantenimiento» debe ser una lista de textos")
+    try:
+        return tuple(mantenimiento.leer(x) for x in lista)
+    except ValueError as e:
+        raise ErrorConfig(f"{sitio}: {e}") from e
 
 
 def _booleano(tabla: dict, clave: str, defecto: bool, sitio: str) -> bool:
@@ -313,8 +330,8 @@ def borrar_app(rutas: Rutas, app_id: str) -> None:
 
 def app_a_toml(datos: dict) -> str:
     lineas = ["# Escrito por Centinela. Se puede editar a mano: los cambios se aplican solos.", ""]
-    for clave in ("nombre", "grupo", "descripcion", "activa"):
-        if datos.get(clave) not in (None, ""):
+    for clave in ("nombre", "grupo", "descripcion", "activa", "mantenimiento"):
+        if datos.get(clave) not in (None, "", []):
             lineas.append(f"{clave} = {_valor_toml(datos[clave])}")
     for c in datos.get("comprobacion", []):
         lineas += ["", "[[comprobacion]]"]

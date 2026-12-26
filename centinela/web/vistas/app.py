@@ -15,6 +15,25 @@ from .base import (PERIODOS, Vista, avisos, barras, boton_post, dato, estado_vis
                    series_barras, ultimos, url_app, url_comprobacion)
 
 
+# Lo que se puede dejar una app en mantenimiento desde la web: minutos → texto del botón.
+PAUSAS = {30: "30 min", 120: "2 h", 720: "12 h"}
+
+
+def caja_mantenimiento(v: Vista, app: App) -> str:
+    if not v.admin or not app.activa:
+        return ""
+    hasta = v.almacen.pausas(int(time.time())).get(app.id)
+    accion = f"{url_app(app)}/mantenimiento"
+    if hasta:
+        return (f'<div class="aviso mantenimiento"><p>En mantenimiento hasta el {fecha_hora(hasta)}: '
+                f'lo que falle no abre incidentes.</p>'
+                + boton_post(v, accion, "Terminar ya", campos={"minutos": "0"}) + "</div>")
+    botones = "".join(boton_post(v, accion, texto, campos={"minutos": str(minutos)})
+                      for minutos, texto in PAUSAS.items())
+    return (f'<div class="mantenimiento"><span class="suave">Poner en mantenimiento:</span>'
+            f'{botones}</div>')
+
+
 def detalle_app(v: Vista, app: App, periodo: str) -> str:
     _, segundos, formato_hora = PERIODOS[periodo]
     ahora = int(time.time())
@@ -50,7 +69,7 @@ def detalle_app(v: Vista, app: App, periodo: str) -> str:
 
     cuerpo = f"""<p class="migas"><a href="/">Panel</a> · {e(app.grupo)}</p>
 <div class="cabeza-app"><div><h1>{e(app.nombre)} {pastilla(estado)}</h1>{descripcion}</div>{acciones}</div>
-{avisos(v)}
+{avisos(v)}{caja_mantenimiento(v, app)}
 <section class="bloque">
 {lista_servicios(v, app)}
 <div class="datos fila">{"".join(dato(f"Disponibilidad {k}", porcentaje(r)) for k, r in disp.items())}</div>
@@ -66,11 +85,12 @@ def detalle_app(v: Vista, app: App, periodo: str) -> str:
 
 def caja_explicacion(v: Vista, c: Comprobacion, estado: str) -> str:
     s = v.monitor.seguimiento(c.clave)
-    if s is None or estado not in ("fallo", "aviso", "arrancando"):
+    if s is None or estado not in ("fallo", "aviso", "arrancando", "mantenimiento"):
         return ""
     x = explicar(c, s.resultado.detalle)
     titulo = {"fallo": "Qué significa", "aviso": "Qué significa este fallo",
-              "arrancando": "Qué significa (si no se arregla solo al terminar de arrancar)"}[estado]
+              "arrancando": "Qué significa (si no se arregla solo al terminar de arrancar)",
+              "mantenimiento": "Qué significa"}[estado]
     partes = [f'<h4>{titulo}</h4><p>{e(x.significa)}</p>']
     if v.admin and x.hacer:
         partes.append('<h4>Qué puedes hacer</h4><ul>'

@@ -9,6 +9,7 @@
   servidor en ese momento. Sirve para explicar los huecos del historial:
   si el servidor se reinició en medio, estuvo apagado.
 - `latidos`: el último aviso de cada tarea vigilada por latido.
+- `pausas`: apps puestas en mantenimiento a mano, y hasta cuándo.
 
 Las claves son las de las comprobaciones (`app/comprobación`); además, cada
 ronda guarda una fila por app (`app`, correcta si lo están todas sus
@@ -70,6 +71,11 @@ CREATE TABLE IF NOT EXISTS latidos (
     ts      INTEGER NOT NULL,
     ok      INTEGER NOT NULL,
     mensaje TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pausas (
+    app   TEXT    PRIMARY KEY,
+    hasta INTEGER NOT NULL
 );
 """
 
@@ -170,6 +176,15 @@ class Almacen:
             self._db.execute("INSERT OR REPLACE INTO latidos (huella, ts, ok, mensaje) VALUES (?, ?, ?, ?)",
                              (huella, latido.ts, int(latido.ok), latido.mensaje))
 
+    def pausar(self, app_id: str, hasta: int) -> None:
+        with self._cerrojo:
+            self._db.execute("INSERT OR REPLACE INTO pausas (app, hasta) VALUES (?, ?)",
+                             (app_id, hasta))
+
+    def reanudar(self, app_id: str) -> None:
+        with self._cerrojo:
+            self._db.execute("DELETE FROM pausas WHERE app = ?", (app_id,))
+
     def purgar(self, ahora: int) -> None:
         with self._cerrojo:
             self._db.execute("DELETE FROM muestras WHERE ts < ?", (ahora - RETENCION_MUESTRAS,))
@@ -177,6 +192,7 @@ class Almacen:
             self._db.execute("DELETE FROM incidentes WHERE fin < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM arranques WHERE inicio < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM latidos WHERE ts < ?", (ahora - RETENCION_HORAS,))
+            self._db.execute("DELETE FROM pausas WHERE hasta < ?", (ahora,))
 
     # --- lectura -----------------------------------------------------------
 
@@ -328,6 +344,10 @@ class Almacen:
     def latido(self, huella: str) -> Latido | None:
         filas = self._consulta("SELECT ts, ok, mensaje FROM latidos WHERE huella = ?", (huella,))
         return Latido(filas[0][0], bool(filas[0][1]), filas[0][2]) if filas else None
+
+    def pausas(self, ahora: int) -> dict[str, int]:
+        """Apps en mantenimiento puesto a mano → hasta cuándo."""
+        return dict(self._consulta("SELECT app, hasta FROM pausas WHERE hasta > ?", (ahora,)))
 
     def primera_ronda(self) -> int | None:
         (ts,), = self._consulta("SELECT MIN(ts) FROM muestras WHERE clave = ?", (GLOBAL,))

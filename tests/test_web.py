@@ -332,6 +332,29 @@ class TestAdministrar(ConServidor):
         self.assertFalse((self.rutas.apps / "web.toml").exists())
         self.assertIsNone(self.monitor.config.app("web"))
 
+    def test_mantenimiento_a_mano(self):
+        self.falso.fallan = {"http://web/"}
+        self.post("/app/web/mantenimiento", {"minutos": "30"})
+        self.monitor.ronda()
+        texto = self.c.get("/app/web")[1]
+        self.assertIn("En mantenimiento hasta", texto)
+        self.assertIn("Terminar ya", texto)
+        self.assertEqual(self.c.get("/estado")[0], 200)
+        self.post("/app/web/mantenimiento", {"minutos": "0"})
+        self.assertIn("Poner en mantenimiento", self.c.get("/app/web")[1])
+        self.assertEqual(self.post("/app/web/mantenimiento", {"minutos": "7"})[0], 400)
+
+    def test_mantenimiento_previsto_desde_el_formulario(self):
+        datos = {"nombre": "Web", "grupo": "Webs", "activa": "on"}
+        self.post("/app/web/editar", {**datos, "mantenimiento": "04:00-04:30, dom 06:00-08:00"})
+        self.assertEqual(self.app_en_disco("web")["mantenimiento"], ["04:00-04:30", "dom 06:00-08:00"])
+        self.assertIn("04:00-04:30, dom 06:00-08:00", self.c.get("/app/web/editar")[1])
+        codigo, texto, _ = self.post("/app/web/editar", {**datos, "mantenimiento": "cuando sea"})
+        self.assertEqual(codigo, 422)
+        self.assertIn("no es una ventana válida", texto)
+        self.post("/app/web/editar", {**datos, "mantenimiento": ""})
+        self.assertNotIn("mantenimiento", self.app_en_disco("web"))
+
     def test_latido_de_una_tarea(self):
         formulario = self.c.get("/app/web/nueva?tipo=latido")[1]
         clave = re.search(r'name="o_clave" value="([\w-]{32})"', formulario).group(1)

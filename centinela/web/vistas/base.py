@@ -25,12 +25,12 @@ PERIODOS = {"24h": ("24 horas", 86400, "%H:%M"),
 BARRAS = {"24h": (24, 1), "7d": (42, 4), "30d": (30, 0)}
 
 ETIQUETAS = {"ok": "Funciona", "fallo": "Caída", "pendiente": "Comprobando…",
-             "arrancando": "Arrancando…", "aviso": "Ha fallado",
+             "arrancando": "Arrancando…", "mantenimiento": "En mantenimiento", "aviso": "Ha fallado",
              "desactivada": "Desactivada", "vacia": "Sin comprobaciones"}
 # Símbolo de cada estado: el color no debe ser lo único que lo distinga.
-ICONOS = {"ok": "✓", "fallo": "✕", "aviso": "!", "arrancando": "…", "pendiente": "…",
+ICONOS = {"ok": "✓", "fallo": "✕", "aviso": "!", "arrancando": "…", "mantenimiento": "~", "pendiente": "…",
           "desactivada": "–", "vacia": "–"}
-GRAVEDAD = {"fallo": 0, "arrancando": 1}
+GRAVEDAD = {"fallo": 0, "arrancando": 1, "mantenimiento": 2}
 
 
 @dataclass(frozen=True)
@@ -119,8 +119,11 @@ def campo_csrf(v: Vista) -> str:
     return f'<input type="hidden" name="csrf" value="{e(v.csrf)}">'
 
 
-def boton_post(v: Vista, accion: str, texto: str, clase: str = "secundario") -> str:
-    return (f'<form method="post" action="{e(accion)}" class="en-linea">{campo_csrf(v)}'
+def boton_post(v: Vista, accion: str, texto: str, clase: str = "secundario",
+               campos: dict[str, str] | None = None) -> str:
+    ocultos = "".join(f'<input type="hidden" name="{e(k)}" value="{e(valor)}">'
+                      for k, valor in (campos or {}).items())
+    return (f'<form method="post" action="{e(accion)}" class="en-linea">{campo_csrf(v)}{ocultos}'
             f'<button class="{clase}">{e(texto)}</button></form>')
 
 
@@ -204,6 +207,8 @@ def resumen_comprobacion(v: Vista, c: Comprobacion, estado: str) -> str:
         return f"Caída desde hace {duracion(ahora - s.desde)} · {detalle}"
     if estado == "arrancando":
         return f"Aún no responde ({detalle}); el servidor se acaba de encender"
+    if estado == "mantenimiento":
+        return f"No responde ({detalle}); está en mantenimiento y no cuenta como caída"
     if estado == "aviso":
         veces = "1 vez" if s.fallos_seguidos == 1 else f"{s.fallos_seguidos} veces"
         return f"Ha fallado {veces} ({detalle}); aún no se da por caída"

@@ -145,6 +145,33 @@ class TestMonitor(ConInstancia):
         self.assertEqual(m.instantanea()["fallan"], ["Web/salud"])
         self.assertEqual(list(self.almacen.incidentes_abiertos()), ["web/salud"])
 
+    def test_en_mantenimiento_no_se_abren_incidentes(self):
+        self.falso.fallan = {"http://web/", "otra"}
+        self.m.pausar("web", 600)
+        for _ in range(3):
+            self.m.ronda()
+        e = self.m.instantanea()
+        self.assertEqual({a["nombre"]: a["estado"] for a in e["apps"]},
+                         {"Web": "mantenimiento", "Otra": "fallo"})
+        self.assertEqual(list(self.almacen.incidentes_abiertos()), ["otra/tcp"])
+        self.assertEqual(self.almacen.disponibilidad(["web/salud"], 0), {"web/salud": None})
+
+        self.m.reanudar("web")          # se acaba y sigue fallando: ahora sí
+        self.m.ronda()
+        self.m.ronda()
+        self.assertIn("Web/salud", self.m.instantanea()["fallan"])
+
+    def test_ventana_de_mantenimiento_de_la_app_o_general(self):
+        app = self.m.config.app("web")
+        self.assertFalse(self.m.en_mantenimiento(app))
+        self.escribir_app("web", WEB.replace("[[", 'mantenimiento = ["00:00-12:00", "12:00-24:00"]\n[[', 1))
+        self.m.recargar()
+        self.assertTrue(self.m.en_mantenimiento(self.m.config.app("web")))
+        self.assertFalse(self.m.en_mantenimiento(self.m.config.app("otra")))
+        self.rutas.general.write_text('[general]\nmantenimiento = ["00:00-12:00", "12:00-24:00"]\n')
+        self.m.recargar(forzar=True)
+        self.assertTrue(self.m.en_mantenimiento(self.m.config.app("otra")))
+
     def test_registra_el_arranque_del_servidor(self):
         Monitor(self.rutas, self.almacen, ejecutar=self.falso, arranque=lambda: 1_700_000_000.5)
         self.assertEqual(self.almacen._consulta("SELECT servidor FROM arranques"), [(1_700_000_000,)])

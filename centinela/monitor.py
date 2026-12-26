@@ -13,7 +13,7 @@ from typing import Callable
 
 from . import tipos
 from .almacen import GLOBAL, Almacen
-from .config import Comprobacion, Config, ErrorConfig, Rutas, cargar
+from .config import App, Comprobacion, Config, ErrorConfig, Rutas, cargar
 from .tipos import Contexto, Latido, Resultado
 from .tipos.latido import huella
 
@@ -30,8 +30,9 @@ class Seguimiento:
     desde: float = 0.0          # último cambio entre «ok» y «fallo»
     primer_fallo: float = 0.0   # inicio de la racha de fallos actual
     comprobado: float = 0.0
-    # Falla, pero el servidor se acaba de encender: se le da tiempo a arrancar.
-    arrancando: bool = False
+    # Falla, pero es de esperar y no cuenta como caída: «arrancando» (el servidor
+    # se acaba de encender) o «mantenimiento». Vacío si no es el caso.
+    espera: str = ""
 
 
 class Monitor:
@@ -140,6 +141,21 @@ class Monitor:
         ahora = time.time() if ahora is None else ahora
         return arranque is not None and ahora - arranque < self.config.general.gracia_arranque
 
+    # --- mantenimiento y latidos -------------------------------------------
+
+    def pausar(self, app_id: str, segundos: int) -> None:
+        """Mantenimiento a mano: lo que falle en la app no cuenta hasta que acabe."""
+        self.almacen.pausar(app_id, int(time.time()) + segundos)
+
+    def reanudar(self, app_id: str) -> None:
+        self.almacen.reanudar(app_id)
+
+    def en_mantenimiento(self, app: App, ahora: float | None = None) -> bool:
+        ahora = time.time() if ahora is None else ahora
+        momento = datetime.fromtimestamp(ahora)
+        ventanas = (*self.config.general.mantenimiento, *app.mantenimiento)
+        return any(v.activa(momento) for v in ventanas) or app.id in self.almacen.pausas(int(ahora))
+
     def latido(self, clave: str, ok: bool, mensaje: str = "") -> bool:
         """Anota el aviso de una tarea. False si ninguna comprobación tiene esa clave."""
         conocidas = [c.opciones["clave"] for c in self.config.vigiladas() if c.tipo == "latido"]
@@ -167,8 +183,12 @@ class Monitor:
         ahora = time.time()
         ts = int(ahora)
         gracia = self.en_gracia(ahora)
-        # Durante la gracia, lo que falla aún está arrancando: no cuenta como caída.
-        cuentan = {k: r for k, r in resultados.items() if r.ok or not gracia}
+        # Lo que falla mientras el servidor arranca o durante un mantenimiento no cuenta como caída.
+        espera = {}
+        for app in config.apps:
+            motivo = "arrancando" if gracia else "mantenimiento" if self.en_mantenimiento(app, ahora) else ""
+            espera.update((c.clave, motivo) for c in app.vigiladas)
+        cuentan = {k: r for k, r in resultados.items() if r.ok or not espera[k]}
         filas: list[tuple[str, bool, int | None, str]] = []
         for c in vigiladas:
             r = cuentan.get(c.clave)
@@ -186,7 +206,7 @@ class Monitor:
 
         with self._cerrojo:
             for c in vigiladas:
-                self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora, gracia)
+                self._actualizar(c, resultados[c.clave], g.fallos_para_alerta, ahora, espera[c.clave])
             # Lo borrado o desactivado cierra su incidente y empieza de cero si vuelve.
             for clave in set(self._seguimiento) - set(resultados):
                 if self._seguimiento.pop(clave).en_fallo:
@@ -199,7 +219,7 @@ class Monitor:
             self._ultima_purga = ahora
 
     def _actualizar(self, c: Comprobacion, r: Resultado, umbral: int, ahora: float,
-                    gracia: bool = False) -> None:
+                    espera: str = "") -> None:
         s = self._seguimiento.get(c.clave)
         if s is None:
             # «Funciona desde» cuenta desde el último incidente, no desde el reinicio.
@@ -207,14 +227,14 @@ class Monitor:
             s = self._seguimiento[c.clave] = Seguimiento(r, desde=desde or ahora)
         s.resultado = r
         s.comprobado = ahora
-        if gracia and not r.ok and not s.en_fallo:
-            if not s.arrancando:
-                s.arrancando, s.desde = True, ahora
+        if espera and not r.ok and not s.en_fallo:
+            if s.espera != espera:
+                s.espera, s.desde = espera, ahora
             s.fallos_seguidos = 0
             return
-        if s.arrancando:
-            # Ya ha arrancado (o se acabó la gracia): se empieza a contar desde aquí.
-            s.arrancando, s.desde = False, ahora
+        if s.espera:
+            # Ya responde (o se acabó el margen): se empieza a contar desde aquí.
+            s.espera, s.desde = "", ahora
         if r.ok:
             s.fallos_seguidos = 0
         else:
@@ -262,8 +282,8 @@ class Monitor:
         s = self.seguimiento(c.clave)
         if s is None or not s.comprobado:
             return "pendiente"
-        if s.arrancando:
-            return "arrancando"
+        if s.espera:
+            return s.espera
         return "fallo" if s.en_fallo else "ok"
 
     def estado_app(self, app) -> str:
@@ -272,7 +292,7 @@ class Monitor:
         estados = {self.estado_comprobacion(c) for c in app.vigiladas}
         if not estados:
             return "vacia"
-        for estado in ("fallo", "arrancando", "pendiente"):
+        for estado in ("fallo", "arrancando", "mantenimiento", "pendiente"):
             if estado in estados:
                 return estado
         return "ok"

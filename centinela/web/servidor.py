@@ -285,9 +285,11 @@ def _rutas():
 
     @r("POST", r"/nueva-app", admin=True)
     def nueva_app_post(h):
-        valores = {k: (h.campo(k) or "").strip() for k in ("nombre", "grupo", "descripcion")}
+        valores = {k: (h.campo(k) or "").strip()
+                   for k in ("nombre", "grupo", "descripcion", "mantenimiento")}
         datos = {"nombre": valores["nombre"], "grupo": valores["grupo"] or "Aplicaciones",
-                 "descripcion": valores["descripcion"], "comprobacion": []}
+                 "descripcion": valores["descripcion"],
+                 "mantenimiento": _lista(valores["mantenimiento"]), "comprobacion": []}
         try:
             app_id = _crear(h, datos)
         except ErrorConfig as e:
@@ -298,17 +300,19 @@ def _rutas():
     def editar_app(h, app_id):
         app = _app(h, app_id)
         valores = {"nombre": app.nombre, "grupo": app.grupo, "descripcion": app.descripcion,
+                   "mantenimiento": ", ".join(_bruto(h, app_id).get("mantenimiento", [])),
                    "activa": app.activa}
         raise Respuesta(200, vistas.form_app(h.vista, valores, [], app))
 
     @r("POST", rf"/app/{SEGMENTO}/editar", admin=True)
     def editar_app_post(h, app_id):
         app = _app(h, app_id)
-        valores = {k: (h.campo(k) or "").strip() for k in ("nombre", "grupo", "descripcion")}
+        valores = {k: (h.campo(k) or "").strip()
+                   for k in ("nombre", "grupo", "descripcion", "mantenimiento")}
         valores["activa"] = h.campo("activa") is not None
         try:
             datos = _bruto(h, app_id)
-            datos.update(valores)
+            datos.update(valores, mantenimiento=_lista(valores["mantenimiento"]))
             if datos["activa"]:
                 del datos["activa"]
             _guardar(h, app_id, datos)
@@ -322,6 +326,19 @@ def _rutas():
         datos = _bruto(h, app_id)
         _alternar(datos, app.activa)
         _guardar(h, app_id, datos)
+        raise redirigir(f"/app/{vistas.q(app_id)}")
+
+    @r("POST", rf"/app/{SEGMENTO}/mantenimiento", admin=True)
+    def mantenimiento_app(h, app_id):
+        _app(h, app_id)
+        minutos = h.campo("minutos") or ""
+        if minutos == "0":
+            h.vista.monitor.reanudar(app_id)
+        elif minutos.isdecimal() and int(minutos) in vistas.PAUSAS:
+            h.vista.monitor.pausar(app_id, int(minutos) * 60)
+        else:
+            raise Respuesta(400, vistas.error(h.vista, 400, "Duración no válida"))
+        h.vista.monitor.despertar()
         raise redirigir(f"/app/{vistas.q(app_id)}")
 
     @r("GET", rf"/app/{SEGMENTO}/borrar", admin=True)
@@ -483,6 +500,10 @@ def _aplicar(h) -> None:
     monitor.despertar()
     # La vista de esta petición se creó con la configuración anterior.
     h.vista = Vista(monitor, h.vista.admin, h.vista.csrf, h.vista.hay_clave)
+
+
+def _lista(texto: str) -> list[str]:
+    return [x.strip() for x in texto.split(",") if x.strip()]
 
 
 def _alternar(tabla: dict, activa: bool) -> None:

@@ -223,6 +223,9 @@ button.enlace { background: none; border: 0; padding: 0; color: var(--suave); fo
 button.enlace:hover { color: var(--texto); }
 .acciones { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .acciones.mini { margin-top: 1rem; }
+div.mantenimiento { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: 0 0 1rem; font-size: .88rem; }
+div.mantenimiento p { margin: 0; }
+div.mantenimiento button { font-size: .8rem; padding: .3rem .7rem; }
 .acciones.mini .boton, .acciones.mini button { font-size: .8rem; padding: .3rem .7rem; }
 .en-linea { display: inline; margin: 0; }
 .opciones { display: grid; gap: .75rem; margin-top: 1.25rem; }
@@ -262,9 +265,10 @@ button.enlace:hover { color: var(--texto); }
 }
 .icono.ok { background: var(--ok-fondo); color: var(--ok); }
 .icono.fallo { background: var(--fallo); color: #fff; }
-.icono.aviso, .icono.arrancando { background: var(--leve-fondo); color: var(--leve-texto); }
-.pastilla.aviso, .pastilla.arrancando { background: var(--leve-fondo); color: var(--leve-texto); }
-.tarjeta.arrancando, .comprobacion.arrancando, .comprobacion.aviso { border-color: var(--leve); }
+.icono.aviso, .icono.arrancando, .icono.mantenimiento { background: var(--leve-fondo); color: var(--leve-texto); }
+.pastilla.aviso, .pastilla.arrancando, .pastilla.mantenimiento { background: var(--leve-fondo); color: var(--leve-texto); }
+.tarjeta.arrancando, .tarjeta.mantenimiento, .comprobacion.arrancando, .comprobacion.mantenimiento,
+.comprobacion.aviso { border-color: var(--leve); }
 
 /* Titular */
 .titular.arrancando { border-left-color: var(--leve); }
@@ -283,7 +287,7 @@ button.enlace:hover { color: var(--texto); }
 .servicios .nombre { font-weight: 600; }
 .servicios .texto { color: var(--suave); overflow-wrap: anywhere; }
 .servicios li.fallo .texto { color: var(--fallo); }
-.servicios li.aviso .texto, .servicios li.arrancando .texto { color: var(--leve-texto); }
+.servicios li.aviso .texto, .servicios li.arrancando .texto, .servicios li.mantenimiento .texto { color: var(--leve-texto); }
 .bloque .servicios { margin-bottom: 1rem; }
 
 /* Widgets del servidor y de la vigilancia */

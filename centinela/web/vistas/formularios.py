@@ -70,6 +70,8 @@ def form_app(v: Vista, valores: dict, errores: list[str], app: App | None = None
 {_entrada("nombre", "Nombre", valores.get("nombre", ""), obligatorio=True)}
 {_entrada("grupo", "Grupo", valores.get("grupo", "Aplicaciones"), extra=' list="grupos"')}
 {_entrada("descripcion", "Descripción (opcional)", valores.get("descripcion", ""))}
+{_entrada("mantenimiento", "Mantenimiento previsto (opcional)", valores.get("mantenimiento", ""),
+          "Ratos en los que un fallo no cuenta, separados por comas. Ejemplo: 04:00-04:30, dom 06:00-08:00")}
 {activa}{_lista_grupos(v)}
 <div class="acciones"><button>{"Guardar" if app else "Crear"}</button>
 <a class="boton secundario" href="{url_app(app) if app else "/"}">Cancelar</a></div>

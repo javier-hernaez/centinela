@@ -124,6 +124,20 @@ La web propone una clave al azar al crear la comprobación y enseña la orden ya
 montada. Esa dirección no pide sesión: la clave es el permiso, y solo sirve
 para eso.
 
+### Mantenimiento
+
+Si sabes que algo va a dejar de responder un rato (una copia que para la app,
+una actualización), dilo y no contará como caída ni para la disponibilidad:
+
+```toml
+nombre = "Mi app"
+mantenimiento = ["04:00-04:30", "dom 06:00-08:00", "lun-vie 23:30-00:30"]
+```
+
+En `centinela.toml`, dentro de `[general]`, vale para todas las apps. Para algo
+puntual, en la página de cada app hay botones para ponerla en mantenimiento
+30 minutos, 2 o 12 horas. Un incidente que ya estaba abierto sigue abierto.
+
 ### En el mismo servidor que lo que vigila
 
 Lo normal es que Centinela se ejecute en la misma máquina que las apps. Al
@@ -179,6 +193,7 @@ sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
 | `panel_publico`      | `false`            | con `true`, cualquiera ve el panel (para editar sigue haciendo falta la clave) |
 | `grupos`             | `["Aplicaciones", "Webs", "Infraestructura"]` | orden de las secciones |
 | `docker`             | `"/var/run/docker.sock"` | socket de la API de Docker |
+| `mantenimiento`      | `[]`               | ventanas de mantenimiento comunes a todas las apps |
 
 ## Cómo está hecho
 
@@ -186,6 +201,7 @@ sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
 centinela/
   tipos/          un módulo por tipo de comprobación (campos + función que comprueba)
   config.py       lectura, validación y escritura de los ficheros TOML
+  mantenimiento.py  ventanas en las que un fallo no cuenta
   monitor.py      rondas en paralelo, umbral de fallos, incidentes, recarga en caliente
   almacen.py      historial en SQLite: muestras 7 días, agregados por hora 400 días
   autenticacion.py  clave con scrypt, sesión firmada con HMAC, CSRF, límite de intentos

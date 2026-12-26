@@ -43,6 +43,7 @@ def leyenda(v: Vista) -> str:
         ("aviso", "Ha fallado", f"un fallo suelto; hacen falta {n} seguidos para darla por caída."),
         ("fallo", "Caída", f"{n} fallos seguidos o más; hay un incidente abierto."),
         ("arrancando", "Arrancando…", f"el servidor se encendió hace menos de {duracion(g.gracia_arranque)}."),
+        ("mantenimiento", "En mantenimiento", "falla, pero dentro de una ventana prevista: no cuenta."),
         ("desactivada", "Desactivada", "no se comprueba."),
     ]
     estados = "".join(f'<li>{icono(k)}<b>{e(t)}</b>: {e(x)}</li>' for k, t, x in filas)
