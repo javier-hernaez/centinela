@@ -9,13 +9,14 @@ import logging
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .almacen import Almacen
 from .autenticacion import Autenticacion
 from .config import ErrorConfig, Rutas, cargar
 from .descubrimiento import candidatos_docker
-from . import sistema
+from . import avisos, sistema
 from .monitor import Monitor
 from .web.servidor import crear_servidor
 
@@ -35,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     ordenes.add_parser("descubrir", help="lista los contenedores en marcha que nadie vigila")
     clave = ordenes.add_parser("clave", help="crea o cambia la clave de administración del panel")
     clave.add_argument("--quitar", action="store_true", help="borra la clave (panel solo lectura)")
+    ordenes.add_parser("probar-aviso", help="manda un aviso de prueba a la dirección de [avisos]")
     ordenes.add_parser("rutas", help="muestra dónde están la configuración y los datos")
     demo = ordenes.add_parser("demo", help="panel de ejemplo con apps ficticias e historial "
                                            "simulado (no toca tu configuración)")
@@ -57,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
             return descubrir(rutas)
         if orden == "clave":
             return fijar_clave(rutas, args.quitar)
+        if orden == "probar-aviso":
+            return probar_aviso(rutas)
         print(f"configuración: {rutas.config}\napps:          {rutas.apps}\n"
               f"datos:         {rutas.datos}")
         return 0
@@ -140,6 +144,21 @@ def descubrir(rutas: Rutas) -> int:
         print(f"  {c['campo']:<11} {c['valor']:<30} {c['descripcion']}")
     print("\nPuedes añadirlos desde el panel (Descubrir) o con un fichero en", rutas.apps)
     return 1
+
+
+def probar_aviso(rutas: Rutas) -> int:
+    destino = cargar(rutas).general.avisos
+    if destino is None:
+        print(f"No hay dirección de avisos: añade «url» en la sección [avisos] de {rutas.general}",
+              file=sys.stderr)
+        return 2
+    try:
+        avisos.enviar(destino, [avisos.Cambio("Prueba/aviso", False, "aviso de prueba", time.time())])
+    except OSError as e:
+        print(f"no se ha podido enviar: {e}", file=sys.stderr)
+        return 1
+    print("Aviso de prueba enviado.")
+    return 0
 
 
 def fijar_clave(rutas: Rutas, quitar: bool) -> int:

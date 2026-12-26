@@ -179,6 +179,23 @@ sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
 
 ![Detalle de una app](docs/detalle.png)
 
+## Avisos
+
+Centinela puede mandar un POST cuando algo cae o se recupera. Está apagado
+hasta que se le da una dirección en `centinela.toml`:
+
+```toml
+[avisos]
+url = "https://ntfy.sh/un-tema-dificil-de-adivinar"
+formato = "texto"             # o "json", para un webhook propio
+# autorizacion = "Bearer …"   # si el servicio la pide
+```
+
+Manda un solo mensaje por ronda con todo lo que ha cambiado, reintenta tres
+veces y, si aun así no sale, lo dice en el panel. `python3 -m centinela
+probar-aviso` envía uno de prueba. El mensaje lleva los nombres de lo que
+falla: con un servicio público, elige un tema que nadie pueda adivinar.
+
 ## Configuración general
 
 `~/.config/centinela/centinela.toml` (todo opcional):
@@ -201,6 +218,7 @@ sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
 centinela/
   tipos/          un módulo por tipo de comprobación (campos + función que comprueba)
   config.py       lectura, validación y escritura de los ficheros TOML
+  avisos.py       POST a una dirección externa cuando algo cambia (opcional)
   mantenimiento.py  ventanas en las que un fallo no cuenta
   monitor.py      rondas en paralelo, umbral de fallos, incidentes, recarga en caliente
   almacen.py      historial en SQLite: muestras 7 días, agregados por hora 400 días
@@ -234,6 +252,7 @@ python3 -m centinela              # servir (por defecto)
 python3 -m centinela comprobar    # una ronda ahora; sale con 1 si algo falla
 python3 -m centinela descubrir    # contenedores en marcha que nadie vigila
 python3 -m centinela clave        # crear o cambiar la clave (--quitar la borra)
+python3 -m centinela probar-aviso # manda un aviso de prueba a [avisos]
 python3 -m centinela rutas        # dónde están la configuración y los datos
 python3 -m centinela demo         # panel de ejemplo
 ```

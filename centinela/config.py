@@ -18,8 +18,10 @@ import tomllib
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import mantenimiento
+from .avisos import Destino
 from .mantenimiento import Ventana
 from .tipos import TIPOS, ErrorValidacion
 
@@ -80,6 +82,12 @@ panel_publico = false         # true: cualquiera ve el panel (para editar hace f
 # docker = "/var/run/docker.sock"
 # grupos = ["Aplicaciones", "Webs", "Infraestructura"]   # orden en el panel
 # mantenimiento = ["dom 04:00-05:00"]   # ratos en los que un fallo no abre incidentes
+
+# Un POST cuando algo cae o se recupera (ntfy, un webhook propio…). Apagado si no hay url.
+# [avisos]
+# url = "https://ntfy.sh/mi-tema-secreto"
+# formato = "texto"           # texto | json
+# autorizacion = "Bearer …"   # opcional
 """
 
 
@@ -132,6 +140,7 @@ class General:
     docker: str = "/var/run/docker.sock"
     grupos: tuple[str, ...] = ("Aplicaciones", "Webs", "Infraestructura")
     mantenimiento: tuple[Ventana, ...] = ()
+    avisos: Destino | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +168,7 @@ class Config:
 
 CLAVES_GENERAL = {"escuchar", "intervalo", "fallos_para_alerta", "tiempo_maximo",
                   "gracia_arranque", "panel_publico", "docker", "grupos", "mantenimiento"}
+CLAVES_AVISOS = {"url", "formato", "autorizacion"}
 CLAVES_APP = {"nombre", "grupo", "descripcion", "activa", "mantenimiento", "comprobacion"}
 CLAVES_COMPROBACION = {"tipo", "nombre", "activa"}
 ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -189,7 +199,7 @@ def cargar(rutas: Rutas) -> Config:
 
 
 def interpretar_general(datos: dict) -> General:
-    _sin_claves_extra(datos, {"general"}, "el nivel superior")
+    _sin_claves_extra(datos, {"general", "avisos"}, "el nivel superior")
     g = datos.get("general", {})
     _sin_claves_extra(g, CLAVES_GENERAL, "[general]")
     host, puerto = _direccion(g.get("escuchar", "127.0.0.1:8020"))
@@ -211,7 +221,25 @@ def interpretar_general(datos: dict) -> General:
         docker=str(g.get("docker", "/var/run/docker.sock")),
         grupos=tuple(grupos),
         mantenimiento=_ventanas(g, "[general]"),
+        avisos=_interpretar_avisos(datos.get("avisos", {})),
     )
+
+
+def _interpretar_avisos(a: dict) -> Destino | None:
+    _sin_claves_extra(a, CLAVES_AVISOS, "[avisos]")
+    url = _texto(a, "url", sitio="[avisos]")
+    formato = _texto(a, "formato", sitio="[avisos]") or "json"
+    autorizacion = _texto(a, "autorizacion", sitio="[avisos]")
+    if formato not in ("json", "texto"):
+        raise ErrorConfig("[avisos] «formato» debe ser json o texto")
+    if not (autorizacion.isascii() and autorizacion.isprintable()):
+        raise ErrorConfig("[avisos] «autorizacion» tiene caracteres que no valen en una cabecera")
+    if not url:
+        return None
+    partes = urlsplit(url)
+    if partes.scheme not in ("http", "https") or not partes.hostname:
+        raise ErrorConfig("[avisos] «url» debe empezar por http:// o https://")
+    return Destino(url, formato, autorizacion)
 
 
 def interpretar_app(app_id: str, bruto: dict) -> App:

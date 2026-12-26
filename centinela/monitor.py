@@ -13,6 +13,7 @@ from typing import Callable
 
 from . import tipos
 from .almacen import GLOBAL, Almacen
+from .avisos import Avisador, Cambio
 from .config import App, Comprobacion, Config, ErrorConfig, Rutas, cargar
 from .tipos import Contexto, Latido, Resultado
 from .tipos.latido import huella
@@ -37,7 +38,8 @@ class Seguimiento:
 
 class Monitor:
     def __init__(self, rutas: Rutas, almacen: Almacen, ejecutar=tipos.ejecutar,
-                 arranque: Callable[[], float | None] | None = None):
+                 arranque: Callable[[], float | None] | None = None,
+                 avisador: Avisador | None = None):
         """`arranque` dice cuándo se encendió el servidor (ver `sistema.arranque`).
 
         Sin él no hay periodo de gracia tras encender el servidor, ni se
@@ -47,6 +49,8 @@ class Monitor:
         self.almacen = almacen
         self._ejecutar = ejecutar
         self._arranque = arranque
+        self.avisador = avisador or Avisador()
+        self._cambios: list[Cambio] = []
         self.iniciado = time.time()
         self.duracion_ronda: float | None = None
         self._cerrojo = threading.Lock()
@@ -114,6 +118,8 @@ class Monitor:
         avisos = [f"apps/{f} no aplicado: {m}" for f, m in self.config.errores.items()]
         if self.aviso_general:
             avisos.insert(0, self.aviso_general)
+        if self.avisador.error:
+            avisos.append(self.avisador.error)
         return avisos
 
     def despertar(self) -> None:
@@ -213,6 +219,8 @@ class Monitor:
                     self.almacen.cerrar_incidente(clave, ts)
             self.ultima_ronda = ahora
             self.duracion_ronda = time.monotonic() - inicio
+            cambios, self._cambios = self._cambios, []
+        self.avisador.avisar(g.avisos, cambios)
 
         if ahora - self._ultima_purga > 3600:
             self.almacen.purgar(ts)
@@ -252,6 +260,7 @@ class Monitor:
         else:
             log.info("%s: recuperada (%s)", c.etiqueta, r.detalle)
             self.almacen.cerrar_incidente(c.clave, int(ahora))
+        self._cambios.append(Cambio(c.etiqueta, en_fallo, r.detalle, s.desde))
 
     def bucle(self, parar: threading.Event) -> None:
         while not parar.is_set():
