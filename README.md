@@ -32,19 +32,19 @@ python3 -m centinela demo
 ```
 
 Abre <http://127.0.0.1:8020/>: verás apps ficticias con 90 días de historial
-simulado y un incidente en curso. La clave para entrar es `centinela-demo`. La
-demo no toca tu configuración ni hace peticiones a ningún sitio.
+simulado y un incidente en curso. La clave para entrar es `demo-de-centinela`.
+La demo no toca tu configuración ni hace peticiones a ningún sitio.
 
 ## Ponerlo en marcha
 
 ```sh
-python3 -m centinela clave      # clave para entrar al panel y administrarlo
+python3 -m centinela clave      # clave para entrar al panel y administrarlo (16 caracteres o más)
 python3 -m centinela            # panel en http://127.0.0.1:8020/
 ```
 
 La primera vez crea `~/.config/centinela/` (configuración) y
-`~/.local/share/centinela/` (historial, clave y secreto de sesión, solo
-legibles por tu usuario). `python3 -m centinela rutas` te dice dónde están.
+`~/.local/share/centinela/` (historial, clave y sesiones), solo legibles por
+tu usuario. `python3 -m centinela rutas` te dice dónde están.
 
 Para dejarlo como servicio que arranca solo y se reinicia si se cae:
 
@@ -100,8 +100,11 @@ rechazan, para que una errata no pase desapercibida.
 | `tcp`     | el puerto acepta conexiones                                                  | `host`, `puerto` |
 | `systemd` | la unidad está activa                                                        | `unidad`, `usuario` |
 | `fichero` | el fichero se ha modificado hace menos de `horas_maximas` (26 por defecto) y contiene el texto pedido. Si es JSON, sus valores se ven en el detalle | `ruta`, `horas_maximas`, `contiene` |
-
 | `latido`  | la propia tarea ha avisado hace menos de `cada_minutos` (más `margen_minutos`, 10 por defecto) | `clave`, `cada_minutos`, `margen_minutos` |
+
+Las de tipo `fichero` enseñan lo que hay dentro, así que desde la web solo se
+pueden añadir en las carpetas de `carpetas_ficheros` (en `centinela.toml`). En
+los ficheros de `apps/`, escritos a mano, valen todas.
 
 Una comprobación tiene que fallar dos rondas seguidas (configurable) para
 abrir un incidente: así un fallo suelto no da una falsa alarma. Los incidentes
@@ -174,8 +177,9 @@ monitorización externo (UptimeRobot, Better Stack, Healthchecks…) detecta el
 503 sin más configuración.
 
 Para publicarlo, pon delante tu proxy o túnel (Cloudflare Tunnel, Caddy,
-nginx…) apuntando a `http://127.0.0.1:8020`. Si va por HTTPS, la cookie de
-sesión se marca `Secure` automáticamente gracias a `X-Forwarded-Proto`.
+nginx…) apuntando a `http://127.0.0.1:8020`, y su nombre en `dominios`. Si va
+por HTTPS, la cookie de sesión se marca `Secure` y se manda HSTS gracias a
+`X-Forwarded-Proto`.
 
 ![Detalle de una app](docs/detalle.png)
 
@@ -210,6 +214,32 @@ En su `timon.toml`, la app `centinela` lleva `pase = "/entrar/timon"`. Mientras
 ese fichero no exista, Centinela no acepta a nadie por esta vía; para dejar de
 aceptarlo, basta con borrarlo. La clave sigue funcionando como siempre.
 
+Si en Timón se entra con una llave de acceso, conviene que no haya otra puerta
+con solo una contraseña. Con esto en `centinela.toml`, desde fuera del servidor
+únicamente se entra a través de Timón, y la clave vale solo en el propio equipo:
+
+```toml
+[general]
+clave_desde_fuera = false
+timon = "https://timon.ejemplo.com"
+```
+
+## Seguridad
+
+- Escucha en `127.0.0.1`, y a lo que llega sin pasar por un proxy solo responde
+  si se le llama por una dirección IP, `localhost` o uno de sus `dominios`: una
+  web maliciosa no puede llegar a él apuntando su dominio a tu equipo.
+- La clave se guarda con scrypt (64 MB por intento). Tras 5 fallos desde una red
+  hay que esperar 15 minutos; cada red lleva su cuenta, así que nadie puede
+  dejarte fuera a ti. En IPv6 se cuenta la red entera y no cada dirección.
+- Cada sesión es un valor al azar en una cookie `HttpOnly`, `SameSite=Strict` y,
+  por HTTPS, `__Host-`. En la base de datos solo queda su huella. Se cierra al
+  salir, tras 7 días sin usarse, a los 30 en cualquier caso, y al cambiar la
+  clave. `python3 -m centinela sesiones` dice quién tiene el panel abierto y,
+  con `--cerrar`, las cierra todas.
+- Los formularios llevan su propio token y no se aceptan desde otra web.
+- Quién entra, quién falla y desde dónde queda en el registro del servicio.
+
 ## Configuración general
 
 `~/.config/centinela/centinela.toml` (todo opcional):
@@ -225,6 +255,10 @@ aceptarlo, basta con borrarlo. La clave sigue funcionando como siempre.
 | `grupos`             | `["Aplicaciones", "Webs", "Infraestructura"]` | orden de las secciones |
 | `docker`             | `"/var/run/docker.sock"` | socket de la API de Docker |
 | `mantenimiento`      | `[]`               | ventanas de mantenimiento comunes a todas las apps |
+| `dominios`           | `[]`               | nombres por los que se entra a través de un túnel o proxy; si se pone alguno, no responde a otros |
+| `clave_desde_fuera`  | `true`             | con `false`, desde fuera del servidor solo se entra con un pase de Timón |
+| `timon`              |                    | la dirección de Timón, para el botón de la entrada |
+| `carpetas_ficheros`  | `[]`               | carpetas en las que se puede añadir desde la web una comprobación `fichero` |
 
 ## Cómo está hecho
 
@@ -236,7 +270,7 @@ centinela/
   mantenimiento.py  ventanas en las que un fallo no cuenta
   monitor.py      rondas en paralelo, umbral de fallos, incidentes, recarga en caliente
   almacen.py      historial en SQLite: muestras 7 días, agregados por hora 400 días
-  autenticacion.py  clave con scrypt, sesión firmada con HMAC, CSRF, límite de intentos
+  autenticacion.py  clave con scrypt, sesiones, CSRF, límite de intentos
   pases.py        entrada desde Timón con un pase firmado de un solo uso (opcional)
   sistema.py      estado de la máquina: arranque, carga, memoria, disco, temperatura
   explicaciones.py  qué comprueba cada tipo y qué significa cada fallo, en lenguaje llano
@@ -250,8 +284,7 @@ la página se sirve con una CSP que no permite scripts. Se actualiza solo cada
 30 segundos.
 
 Para tenerlo en el móvil como una app, ábrelo en el navegador y elige
-«Añadir a pantalla de inicio»: se abre a pantalla completa, con su icono. La
-sesión dura 30 días.
+«Añadir a pantalla de inicio»: se abre a pantalla completa, con su icono.
 
 <img src="docs/movil.png" alt="Centinela en el móvil" width="300">
 
@@ -267,6 +300,7 @@ python3 -m centinela              # servir (por defecto)
 python3 -m centinela comprobar    # una ronda ahora; sale con 1 si algo falla
 python3 -m centinela descubrir    # contenedores en marcha que nadie vigila
 python3 -m centinela clave        # crear o cambiar la clave (--quitar la borra)
+python3 -m centinela sesiones     # quién tiene el panel abierto (--cerrar las cierra)
 python3 -m centinela probar-aviso # manda un aviso de prueba a [avisos]
 python3 -m centinela rutas        # dónde están la configuración y los datos
 python3 -m centinela demo         # panel de ejemplo

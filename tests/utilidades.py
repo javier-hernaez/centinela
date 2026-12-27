@@ -11,7 +11,10 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
+from centinela import autenticacion
 from centinela.config import Rutas, escribir_atomico
+
+autenticacion.N = 2**8  # las pruebas no necesitan un hash caro
 
 
 class ConInstancia(unittest.TestCase):

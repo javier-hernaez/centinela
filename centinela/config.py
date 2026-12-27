@@ -62,8 +62,9 @@ class Rutas:
         """Crea las carpetas y un centinela.toml comentado si aún no existen."""
         self.apps.mkdir(parents=True, exist_ok=True)
         self.datos.mkdir(parents=True, exist_ok=True)
-        # Aquí están el hash de la clave y el secreto de sesión.
-        os.chmod(self.datos, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        # Aquí están el hash de la clave, las sesiones y las claves de los latidos.
+        for carpeta in (self.config, self.datos):
+            os.chmod(carpeta, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         if not self.general.exists():
             escribir_atomico(self.general, GENERAL_INICIAL)
 
@@ -79,6 +80,10 @@ fallos_para_alerta = 2        # rondas seguidas fallando para dar algo por caíd
 tiempo_maximo = 5             # segundos de espera por comprobación
 gracia_arranque = 180         # segundos tras encender el servidor sin abrir incidentes
 panel_publico = false         # true: cualquiera ve el panel (para editar hace falta clave)
+# dominios = ["centinela.ejemplo.com"]    # si se entra por un túnel o un proxy
+# clave_desde_fuera = false               # desde fuera de este equipo, solo se entra con un pase de Timón
+# timon = "https://timon.ejemplo.com"     # a dónde lleva entonces la entrada
+# carpetas_ficheros = ["~/copias"]        # dónde puede mirar una comprobación «fichero» creada desde la web
 # docker = "/var/run/docker.sock"
 # grupos = ["Aplicaciones", "Webs", "Infraestructura"]   # orden en el panel
 # mantenimiento = ["dom 04:00-05:00"]   # ratos en los que un fallo no abre incidentes
@@ -141,6 +146,10 @@ class General:
     grupos: tuple[str, ...] = ("Aplicaciones", "Webs", "Infraestructura")
     mantenimiento: tuple[Ventana, ...] = ()
     avisos: Destino | None = None
+    dominios: tuple[str, ...] = ()
+    clave_desde_fuera: bool = True
+    timon: str = ""
+    carpetas_ficheros: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -167,7 +176,8 @@ class Config:
 # --- Lectura ---------------------------------------------------------------
 
 CLAVES_GENERAL = {"escuchar", "intervalo", "fallos_para_alerta", "tiempo_maximo",
-                  "gracia_arranque", "panel_publico", "docker", "grupos", "mantenimiento"}
+                  "gracia_arranque", "panel_publico", "docker", "grupos", "mantenimiento",
+                  "dominios", "clave_desde_fuera", "timon", "carpetas_ficheros"}
 CLAVES_AVISOS = {"url", "formato", "autorizacion"}
 CLAVES_APP = {"nombre", "grupo", "descripcion", "activa", "mantenimiento", "comprobacion"}
 CLAVES_COMPROBACION = {"tipo", "nombre", "activa"}
@@ -207,9 +217,10 @@ def interpretar_general(datos: dict) -> General:
     tiempo = _numero(g, "tiempo_maximo", 5, minimo=0.5)
     if tiempo >= intervalo:
         raise ErrorConfig("[general] tiempo_maximo debe ser menor que intervalo")
-    grupos = g.get("grupos", list(General.grupos))
-    if not isinstance(grupos, list) or not all(isinstance(x, str) for x in grupos):
-        raise ErrorConfig("[general] «grupos» debe ser una lista de textos")
+    timon = _texto(g, "timon", sitio="[general]").rstrip("/")
+    partes = urlsplit(timon)
+    if timon and (partes.scheme not in ("http", "https") or not partes.hostname or partes.path):
+        raise ErrorConfig("[general] «timon» debe ser su dirección, sin nada detrás: https://timon.ejemplo.com")
     return General(
         host=host,
         puerto=puerto,
@@ -219,9 +230,13 @@ def interpretar_general(datos: dict) -> General:
         gracia_arranque=_numero(g, "gracia_arranque", 180, minimo=0),
         panel_publico=_booleano(g, "panel_publico", False, "[general]"),
         docker=str(g.get("docker", "/var/run/docker.sock")),
-        grupos=tuple(grupos),
+        grupos=_textos(g, "grupos", General.grupos),
         mantenimiento=_ventanas(g, "[general]"),
         avisos=_interpretar_avisos(datos.get("avisos", {})),
+        dominios=tuple(d.strip().lower() for d in _textos(g, "dominios")),
+        clave_desde_fuera=_booleano(g, "clave_desde_fuera", True, "[general]"),
+        timon=timon,
+        carpetas_ficheros=tuple(Path(c).expanduser() for c in _textos(g, "carpetas_ficheros")),
     )
 
 
@@ -297,6 +312,13 @@ def _texto(tabla: dict, clave: str, obligatorio: bool = False, sitio: str = "") 
     if obligatorio and not valor:
         raise ErrorConfig(f"{sitio}: falta «{clave}»")
     return valor
+
+
+def _textos(tabla: dict, clave: str, defecto: tuple[str, ...] = ()) -> tuple[str, ...]:
+    lista = tabla.get(clave, list(defecto))
+    if not isinstance(lista, list) or not all(isinstance(x, str) for x in lista):
+        raise ErrorConfig(f"[general] «{clave}» debe ser una lista de textos")
+    return tuple(lista)
 
 
 def _ventanas(tabla: dict, sitio: str) -> tuple[Ventana, ...]:

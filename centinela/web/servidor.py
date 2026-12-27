@@ -1,16 +1,22 @@
-"""Servidor HTTP del panel y del endpoint `/estado`."""
+"""Servidor HTTP del panel y del endpoint `/estado`.
+
+Pensado para escuchar en 127.0.0.1 detrás de un túnel o un proxy que pone el
+HTTPS. Lo que llega sin las cabeceras de un proxy viene del propio equipo.
+"""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
+import threading
 import urllib.parse
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..autenticacion import DURACION_SESION, Autenticacion
+from ..autenticacion import DURACION_SESION, Autenticacion, Saturado
 from ..config import ErrorConfig, borrar_app, guardar_app, leer_toml, nuevo_id
 from ..descubrimiento import candidatos_docker
 from ..monitor import Monitor
@@ -23,6 +29,7 @@ log = logging.getLogger("centinela")
 
 COOKIE = "centinela"
 LIMITE_FORMULARIO = 64 * 1024
+MAX_CONEXIONES = 100  # cada una es un hilo
 ESTATICOS = Path(__file__).parent / "estaticos"
 TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
                    ".png": "image/png", ".webmanifest": "application/manifest+json"}
@@ -36,6 +43,18 @@ SIEMPRE_ABIERTAS = {"/estado", "/entrar", RUTA_PASE, *(f"/{n}" for n in ESTATICO
 PREFIJO_LATIDO = "/latido/"
 CSP = ("default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+CABECERAS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Permitted-Cross-Domain-Policies": "none",
+}
+HSTS = "max-age=31536000"
+# Las pone el túnel o el proxy: si no hay ninguna, la petición es del propio equipo.
+DE_UN_PROXY = ("CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto", "Forwarded")
 
 
 class Respuesta(Exception):
@@ -50,8 +69,32 @@ def redirigir(destino: str, cabeceras: dict | None = None) -> Respuesta:
     return Respuesta(303, "", {"Location": destino, **(cabeceras or {})})
 
 
-def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
-                   ) -> ThreadingHTTPServer:
+class Servidor(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._plazas = threading.BoundedSemaphore(MAX_CONEXIONES)
+
+    def process_request(self, request, client_address):
+        if not self._plazas.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._plazas.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._plazas.release()
+
+
+def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int) -> Servidor:
     rutas = _rutas()
 
     class Manejador(BaseHTTPRequestHandler):
@@ -78,6 +121,11 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
             self.ruta = partes.path
             self.consulta = urllib.parse.parse_qs(partes.query)
             self.formulario: dict[str, list[str]] = {}
+            if not self._anfitrion_conocido():
+                self._enviar(Respuesta(421, "Centinela no responde a ese nombre. Si entras por un túnel o un proxy, "
+                                            "añádelo a «dominios» en centinela.toml.\n",
+                                       tipo="text/plain; charset=utf-8"), con_cuerpo)
+                return
             self.sesion = self._leer_cookie()
             self.admin = auth.sesion_valida(self.sesion)
             self.vista = Vista(monitor, self.admin,
@@ -87,6 +135,9 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
                 self._encaminar(metodo)
             except Respuesta as r:
                 self._enviar(r, con_cuerpo)
+            except Saturado:
+                self._enviar(Respuesta(503, vistas.entrar(self.vista, "Hay demasiadas entradas a la vez. Prueba otra vez "
+                                                                      "en un momento.", self.pide_timon())), con_cuerpo)
             except Exception:
                 log.exception("error al atender %s %s", metodo, self.ruta)
                 self._enviar(Respuesta(500, vistas.error(self.vista, 500, "Error interno")),
@@ -121,19 +172,42 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
                 raise Respuesta(403, vistas.error(
                     self.vista, 403, "El formulario ha caducado; vuelve a intentarlo"))
 
+        def _anfitrion_conocido(self) -> bool:
+            """Que una web no pueda llegar al panel apuntando su propio dominio a 127.0.0.1 (DNS rebinding).
+
+            Eso solo se puede hacer con un nombre, nunca con una dirección IP. Lo que llega por un proxy
+            se comprueba si se ha dicho en `dominios` por cuáles se entra.
+            """
+            try:
+                nombre = urllib.parse.urlsplit("//" + self.headers.get("Host", "").strip()).hostname or ""
+            except ValueError:
+                return False
+            dominios = monitor.config.general.dominios
+            if nombre in dominios:
+                return True
+            if not self.es_local():
+                return not dominios
+            try:
+                ipaddress.ip_address(nombre)
+                return True
+            except ValueError:
+                return nombre == "localhost"
+
         def _leer_cookie(self) -> str | None:
             try:
                 galleta = SimpleCookie(self.headers.get("Cookie", ""))
             except CookieError:
                 return None
-            return galleta[COOKIE].value if COOKIE in galleta else None
+            nombre = self.nombre_cookie()
+            return galleta[nombre].value if nombre in galleta else None
 
         def _leer_formulario(self) -> dict[str, list[str]]:
-            # Además del token CSRF, se rechaza cualquier POST que venga de otro origen
+            # Además del token CSRF, se rechaza cualquier POST que venga de otra web
             # (menos el de Timón, que trae su propia firma).
             origen = self.headers.get("Origin")
-            if origen and origen != "null" and self.ruta != RUTA_PASE:
-                if urllib.parse.urlsplit(origen).netloc != self.headers.get("Host"):
+            if self.ruta != RUTA_PASE:
+                ajeno = bool(origen) and urllib.parse.urlsplit(origen).netloc != self.headers.get("Host")
+                if ajeno or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
                     raise Respuesta(403, vistas.error(self.vista, 403, "Origen no permitido"))
             try:
                 longitud = int(self.headers.get("Content-Length", "0"))
@@ -148,16 +222,54 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
             valores = self.formulario.get(nombre)
             return valores[0] if valores else None
 
+        # --- quién llama ---------------------------------------------------
+
         def es_https(self) -> bool:
             return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+        def nombre_cookie(self) -> str:
+            # Con este prefijo, ninguna otra web del mismo dominio puede ponerla ni cambiarla.
+            return f"__Host-{COOKIE}" if self.es_https() else COOKIE
+
+        def _desde_el_equipo(self) -> bool:
+            try:
+                return ipaddress.ip_address(self.client_address[0]).is_loopback
+            except ValueError:
+                return False
+
+        def es_local(self) -> bool:
+            return self._desde_el_equipo() and not any(self.headers.get(c) for c in DE_UN_PROXY)
+
+        def ip(self) -> str:
+            """La dirección de quien llama. Las cabeceras solo se creen si las pone un proxy de este equipo."""
+            direccion = self.client_address[0]
+            if self._desde_el_equipo():
+                # De X-Forwarded-For, la última la añade el proxy; las anteriores las puede inventar quien llama.
+                direccion = (self.headers.get("CF-Connecting-IP") or self.headers.get("X-Real-IP")
+                             or self.headers.get("X-Forwarded-For", "").split(",")[-1] or direccion).strip()
+            try:
+                return str(ipaddress.ip_address(direccion))
+            except ValueError:
+                return "desconocida"
+
+        def agente(self) -> str:
+            return "".join(c for c in self.headers.get("User-Agent", "") if c.isprintable())[:200]
+
+        def pide_timon(self) -> bool:
+            """Desde fuera de este equipo, la clave no vale: se entra con un pase de Timón."""
+            return not monitor.config.general.clave_desde_fuera and not self.es_local()
+
+        # --- respuesta -------------------------------------------------------
 
         def _enviar(self, r: Respuesta, con_cuerpo: bool):
             cuerpo = r.cuerpo.encode() if isinstance(r.cuerpo, str) else r.cuerpo
             self.send_response(r.codigo)
             self.send_header("Content-Type", r.tipo)
             self.send_header("Content-Length", str(len(cuerpo)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "same-origin")
+            for k, valor in CABECERAS.items():
+                self.send_header(k, valor)
+            if self.es_https():
+                self.send_header("Strict-Transport-Security", HSTS)
             if r.tipo.startswith("text/html"):
                 self.send_header("Content-Security-Policy", CSP)
             if "Cache-Control" not in r.cabeceras:
@@ -168,8 +280,7 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
             if con_cuerpo:
                 self.wfile.write(cuerpo)
 
-    servidor = ThreadingHTTPServer((host, puerto), Manejador)
-    servidor.daemon_threads = True
+    servidor = Servidor((host, puerto), Manejador)
     servidor.auth = auth
     return servidor
 
@@ -242,17 +353,22 @@ def _rutas():
             raise redirigir("/")
         if not h.vista.hay_clave:
             raise Respuesta(200, vistas.entrar(h.vista, "Aún no hay clave: créala en el servidor "
-                                                        "con «python3 -m centinela clave»."))
-        raise Respuesta(200, vistas.entrar(h.vista))
+                                                        "con «python3 -m centinela clave».", h.pide_timon()))
+        raise Respuesta(200, vistas.entrar(h.vista, por_timon=h.pide_timon()))
 
     @r("POST", r"/entrar")
     def entrar_post(h):
         auth: Autenticacion = h.server.auth
-        if auth.demasiados_intentos():
+        if h.pide_timon():
+            raise Respuesta(403, vistas.entrar(h.vista, por_timon=True))
+        if not auth.intentar(h.ip()):
+            log.warning("demasiados intentos de entrar desde %s", h.ip())
             raise Respuesta(429, vistas.entrar(h.vista, "Demasiados intentos. Espera unos minutos."))
         if not auth.comprobar_clave(h.campo("clave") or ""):
+            log.warning("clave incorrecta desde %s", h.ip())
             raise Respuesta(401, vistas.entrar(h.vista, "Clave incorrecta."))
-        raise redirigir("/", _galleta(h))
+        auth.perdonar(h.ip())
+        raise redirigir("/", _sesion_nueva(h, "la clave"))
 
     @r("POST", RUTA_PASE)
     def entrar_con_pase(h):
@@ -265,15 +381,16 @@ def _rutas():
             auth.pases.comprobar(h.campo("pase") or "", h.headers.get("Host", ""))
         except PaseNoValido as e:
             if not h.admin:
-                log.warning("pase de Timón rechazado: %s", e)
-                raise Respuesta(403, vistas.entrar(h.vista, "Este pase ya no vale. Vuelve a abrir Centinela "
-                                                            "desde Timón o entra con la clave."))
-        raise Respuesta(200, vistas.adentro(), {} if h.admin else _galleta(h))
+                log.warning("pase de Timón rechazado desde %s: %s", h.ip(), e)
+                raise Respuesta(403, vistas.entrar(h.vista, "Este pase ya no vale. Vuelve a abrir Centinela desde Timón"
+                                                            + (" o entra con la clave." if not h.pide_timon() else "."),
+                                                   h.pide_timon()))
+        raise Respuesta(200, vistas.adentro(), {} if h.admin else _sesion_nueva(h, "un pase de Timón"))
 
     @r("POST", r"/salir", admin=True)
     def salir(h):
-        raise redirigir("/", {"Set-Cookie": f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; "
-                                            "Max-Age=0"})
+        h.server.auth.cerrar_sesion(h.sesion)
+        raise redirigir("/", _galleta(h, "", 0))
 
     # --- alta rápida de una página -------------------------------------------
 
@@ -416,7 +533,7 @@ def _rutas():
         try:
             datos = _bruto(h, app_id)
             otros = {x.nombre for x in app.comprobaciones if x.nombre != c.nombre}
-            nueva = _comprobacion_desde_formulario(h, c.tipo, otros)
+            nueva = _comprobacion_desde_formulario(h, c.tipo, otros, c.opciones)
             if not valores["activa"]:
                 nueva["activa"] = False
             datos["comprobacion"][indice] = nueva
@@ -479,11 +596,15 @@ def _rutas():
 
 # --- ayudas de las rutas -------------------------------------------------------
 
-def _galleta(h) -> dict:
-    """La cabecera que abre una sesión nueva."""
+def _sesion_nueva(h, con: str) -> dict:
+    """Abre una sesión, deja apuntado quién ha entrado y devuelve la cabecera que la entrega."""
+    log.info("entrada con %s desde %s (%s)", con, h.ip(), h.agente() or "sin navegador")
+    return _galleta(h, h.server.auth.crear_sesion(h.ip(), h.agente()), DURACION_SESION)
+
+
+def _galleta(h, valor: str, edad: int) -> dict:
     seguro = "; Secure" if h.es_https() else ""
-    return {"Set-Cookie": f"{COOKIE}={h.server.auth.crear_sesion()}; Path=/; HttpOnly; "
-                          f"SameSite=Strict; Max-Age={DURACION_SESION}{seguro}"}
+    return {"Set-Cookie": f"{h.nombre_cookie()}={valor}; Path=/; HttpOnly; SameSite=Strict; Max-Age={edad}{seguro}"}
 
 
 def _app(h, app_id):
@@ -539,7 +660,7 @@ def _alternar(tabla: dict, activa: bool) -> None:
         tabla.pop("activa", None)
 
 
-def _comprobacion_desde_formulario(h, tipo: str, existentes: set[str]) -> dict:
+def _comprobacion_desde_formulario(h, tipo: str, existentes: set[str], anterior: dict | None = None) -> dict:
     """Convierte el formulario en una [[comprobacion]] del fichero de la app."""
     t = TIPOS[tipo]
     nombre = (h.campo("nombre") or "").strip()
@@ -556,4 +677,20 @@ def _comprobacion_desde_formulario(h, tipo: str, existentes: set[str]) -> dict:
         # Los opcionales con su valor por defecto no se escriben.
         if valor is not None and (campo.obligatorio or valor != campo.defecto):
             resultado[campo.nombre] = valor
+    if tipo == "fichero" and resultado.get("ruta") != (anterior or {}).get("ruta"):
+        _exigir_carpeta(h, resultado.get("ruta", ""))
     return resultado
+
+
+def _exigir_carpeta(h, ruta: str) -> None:
+    """Esta comprobación enseña lo que hay en un fichero, y pregunta si contiene un texto. Desde la web solo se puede
+    pedir en las carpetas de `carpetas_ficheros`: quien se cuele en el panel no debe poder leer claves del servidor."""
+    permitidas = h.vista.config.general.carpetas_ficheros
+    try:
+        real = Path(ruta).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise ErrorValidacion("«Ruta del fichero» no es una ruta válida") from None
+    if not any(real.is_relative_to(c.resolve()) for c in permitidas):
+        donde = ", ".join(str(c) for c in permitidas) or "ninguna"
+        raise ErrorValidacion("desde la web solo se pueden vigilar ficheros de las carpetas de «carpetas_ficheros» "
+                              f"(ahora: {donde}). Añade la suya en centinela.toml")

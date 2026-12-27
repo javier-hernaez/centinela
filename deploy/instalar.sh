@@ -26,6 +26,10 @@ Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
 NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
 
 [Install]
 WantedBy=default.target

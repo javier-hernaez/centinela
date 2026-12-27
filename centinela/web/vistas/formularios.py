@@ -9,8 +9,11 @@ from ...tipos import TIPOS, Tipo
 from .base import Vista, boton_post, campo_csrf, pagina, q, url_app, url_comprobacion
 
 
-def entrar(v: Vista, error: str = "") -> str:
+def entrar(v: Vista, error: str = "", por_timon: bool = False) -> str:
     aviso = f'<p class="error" role="alert">{e(error)}</p>' if error else ""
+    if por_timon:
+        return pagina(v, "Entrar", f'<section class="formulario estrecho"><h1>Entrar</h1>{aviso}'
+                                   f'<p>Desde fuera del servidor se entra a través de Timón.</p>{_enlace_timon(v)}</section>')
     cuerpo = f"""<section class="formulario estrecho"><h1>Entrar</h1>{aviso}
 <form method="post" action="/entrar">
 <input type="text" name="usuario" value="admin" autocomplete="username" hidden>
@@ -18,6 +21,11 @@ def entrar(v: Vista, error: str = "") -> str:
 <input type="password" name="clave" autocomplete="current-password" required autofocus></label>
 <button>Entrar</button></form></section>"""
     return pagina(v, "Entrar", cuerpo)
+
+
+def _enlace_timon(v: Vista) -> str:
+    timon = v.config.general.timon
+    return f'<p><a class="boton" href="{e(timon)}/abrir/centinela">Entrar con Timón</a></p>' if timon else ""
 
 
 def adentro() -> str:

@@ -17,7 +17,7 @@ from .autenticacion import Autenticacion
 from .config import Rutas, escribir_atomico, guardar_app, interpretar_app
 from .tipos import TIPOS, Contexto, Resultado
 
-CLAVE_DEMO = "centinela-demo"
+CLAVE_DEMO = "demo-de-centinela"
 
 APPS = {
     "tienda": {
@@ -88,9 +88,8 @@ def preparar() -> tuple[Rutas, Almacen, Callable]:
                      "[general]\nescuchar = \"127.0.0.1:8020\"\npanel_publico = true\n")
     for app_id, datos in APPS.items():
         guardar_app(rutas, app_id, datos)
-    Autenticacion(rutas.datos).fijar_clave(CLAVE_DEMO)
-
     almacen = Almacen(":memory:")
+    Autenticacion(rutas.datos, almacen).fijar_clave(CLAVE_DEMO)
     _historial(almacen)
     return rutas, almacen, _simular
 

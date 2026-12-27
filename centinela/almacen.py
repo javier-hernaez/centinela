@@ -10,6 +10,7 @@
   si el servidor se reinició en medio, estuvo apagado.
 - `latidos`: el último aviso de cada tarea vigilada por latido.
 - `pausas`: apps puestas en mantenimiento a mano, y hasta cuándo.
+- `sesiones`: quién tiene el panel abierto (ver autenticacion.py).
 
 Las claves son las de las comprobaciones (`app/comprobación`); además, cada
 ronda guarda una fila por app (`app`, correcta si lo están todas sus
@@ -77,7 +78,19 @@ CREATE TABLE IF NOT EXISTS pausas (
     app   TEXT    PRIMARY KEY,
     hasta INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sesiones (
+    huella TEXT    PRIMARY KEY,     -- SHA-256 de la cookie: la cookie no se guarda
+    clave  TEXT    NOT NULL,        -- huella de la clave con la que se abrió: si cambia, no vale
+    creada INTEGER NOT NULL,
+    usada  INTEGER NOT NULL,
+    ip     TEXT    NOT NULL DEFAULT '',
+    agente TEXT    NOT NULL DEFAULT ''
+);
 """
+
+# No hace falta escribir en la base de datos con cada página que se abre.
+APUNTAR_USO = 5 * 60
 
 
 @dataclass(frozen=True)
@@ -106,6 +119,14 @@ class Parada:
     @property
     def duracion(self) -> int:
         return self.fin - self.inicio
+
+
+@dataclass(frozen=True)
+class Sesion:
+    creada: int
+    usada: int
+    ip: str
+    agente: str
 
 
 class Almacen:
@@ -184,6 +205,35 @@ class Almacen:
     def reanudar(self, app_id: str) -> None:
         with self._cerrojo:
             self._db.execute("DELETE FROM pausas WHERE app = ?", (app_id,))
+
+    def abrir_sesion(self, huella: str, clave: str, ip: str, agente: str, limites: tuple[int, int]) -> None:
+        ahora = int(time.time())
+        with self._cerrojo:
+            self._db.execute("DELETE FROM sesiones WHERE creada < ? OR usada < ? OR clave <> ?", (*limites, clave))
+            self._db.execute("INSERT INTO sesiones (huella, clave, creada, usada, ip, agente) VALUES (?, ?, ?, ?, ?, ?)",
+                             (huella, clave, ahora, ahora, ip, agente))
+
+    def usar_sesion(self, huella: str, clave: str, limites: tuple[int, int]) -> bool:
+        """True si la sesión vale. Apunta que se ha usado, como mucho cada pocos minutos."""
+        ahora = int(time.time())
+        filas = self._consulta("SELECT usada FROM sesiones WHERE huella = ? AND clave = ? AND creada >= ? AND usada >= ?",
+                               (huella, clave, *limites))
+        if filas and ahora - filas[0][0] >= APUNTAR_USO:
+            with self._cerrojo:
+                self._db.execute("UPDATE sesiones SET usada = ? WHERE huella = ?", (ahora, huella))
+        return bool(filas)
+
+    def cerrar_sesiones(self, huella: str | None = None) -> int:
+        """Cierra una sesión o, sin decir cuál, todas. Devuelve cuántas había."""
+        with self._cerrojo:
+            if huella is None:
+                return self._db.execute("DELETE FROM sesiones").rowcount
+            return self._db.execute("DELETE FROM sesiones WHERE huella = ?", (huella,)).rowcount
+
+    def sesiones(self, clave: str, limites: tuple[int, int]) -> list[Sesion]:
+        return [Sesion(*f) for f in self._consulta(
+            "SELECT creada, usada, ip, agente FROM sesiones WHERE clave = ? AND creada >= ? AND usada >= ? "
+            "ORDER BY usada DESC", (clave, *limites))]
 
     def purgar(self, ahora: int) -> None:
         with self._cerrojo:

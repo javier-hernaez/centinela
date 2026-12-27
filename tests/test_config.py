@@ -30,10 +30,20 @@ class TestGeneral(unittest.TestCase):
             "tiempo mayor que intervalo": {"general": {"intervalo": 10, "tiempo_maximo": 10}},
             "intervalo demasiado corto": {"general": {"intervalo": 1}},
             "grupos no lista": {"general": {"grupos": "Webs"}},
+            "dominios no lista": {"general": {"dominios": "centinela.ejemplo.com"}},
+            "carpetas que no son textos": {"general": {"carpetas_ficheros": [1]}},
+            "Timón sin https": {"general": {"timon": "timon.ejemplo.com"}},
+            "Timón con una página": {"general": {"timon": "https://timon.ejemplo.com/abrir"}},
         }
         for nombre, datos in casos.items():
             with self.subTest(nombre), self.assertRaises(ErrorConfig):
                 interpretar_general(datos)
+
+    def test_desde_fuera(self):
+        g = interpretar_general({"general": {"dominios": ["Centinela.Ejemplo.com"], "clave_desde_fuera": False,
+                                             "timon": "https://timon.ejemplo.com/", "carpetas_ficheros": ["~/copias"]}})
+        self.assertEqual((g.dominios, g.clave_desde_fuera, g.timon, g.carpetas_ficheros),
+                         (("centinela.ejemplo.com",), False, "https://timon.ejemplo.com", (Path.home() / "copias",)))
 
     def test_el_fichero_inicial_es_valido(self):
         from centinela.config import GENERAL_INICIAL

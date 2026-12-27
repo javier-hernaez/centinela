@@ -6,16 +6,18 @@ import time
 import tomllib
 import unittest
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 from centinela.almacen import Almacen
-from centinela.autenticacion import Autenticacion
+from centinela.autenticacion import Autenticacion, Saturado
 from centinela.monitor import Monitor
 from centinela.web.servidor import crear_servidor
 
 from .test_monitor import WEB, Falso
 from .utilidades import ConInstancia
 
-CLAVE = "una-clave-larga"
+CLAVE = "una-clave-bien-larga"
 
 
 class Cliente:
@@ -57,16 +59,19 @@ class Cliente:
 class ConServidor(ConInstancia):
     con_clave = True
     panel_publico = False
+    general = ""
 
     def setUp(self):
         super().setUp()
         self.escribir_app("web", WEB)
         if self.panel_publico:
             self.rutas.general.write_text("[general]\npanel_publico = true\n")
+        elif self.general:
+            self.rutas.general.write_text(f"[general]\n{self.general}\n")
         self.almacen = Almacen(self.rutas.base_de_datos)
         self.falso = Falso()
         self.monitor = Monitor(self.rutas, self.almacen, ejecutar=self.falso)
-        self.auth = Autenticacion(self.rutas.datos)
+        self.auth = Autenticacion(self.rutas.datos, self.almacen)
         if self.con_clave:
             self.auth.fijar_clave(CLAVE)
         self.monitor.ronda()
@@ -226,10 +231,40 @@ class TestPublico(ConServidor):
 
 class TestSesion(ConServidor):
     def test_clave_incorrecta_y_limite_de_intentos(self):
-        self.assertEqual(self.c.entrar("mala")[0], 401)
-        for _ in range(9):
-            self.c.entrar("mala")
-        self.assertEqual(self.c.entrar(CLAVE)[0], 429)
+        with self.assertLogs("centinela", "WARNING") as registro:
+            for _ in range(5):
+                self.assertEqual(self.c.entrar("mala")[0], 401)
+            self.assertEqual(self.c.entrar(CLAVE)[0], 429)
+        self.assertIn("clave incorrecta desde 127.0.0.1", registro.output[0])
+
+    def test_nadie_deja_fuera_a_los_demas(self):
+        atacante = {"CF-Connecting-IP": "2001:db8:1:2::1"}
+        with self.assertLogs("centinela", "WARNING"):
+            for i in range(5):  # cambia de dirección, pero es la misma red
+                otra = {"CF-Connecting-IP": f"2001:db8:1:2:{i}::9"}
+                self.assertEqual(self.c.post("/entrar", {"clave": "mala"}, cabeceras=otra)[0], 401)
+            self.assertEqual(self.c.post("/entrar", {"clave": CLAVE}, cabeceras=atacante)[0], 429)
+        self.assertEqual(self.c.post("/entrar", {"clave": CLAVE}, cabeceras={"CF-Connecting-IP": "2001:db8:1:3::1"})[0], 303)
+        self.assertEqual(self.c.entrar()[0], 303)
+
+    def test_muchos_intentos_a_la_vez_no_se_cuelan(self):
+        with ThreadPoolExecutor(20) as hilos, self.assertLogs("centinela", "WARNING"):
+            codigos = list(hilos.map(lambda _: Cliente(self.srv.server_port).entrar("mala")[0], range(40)))
+        self.assertEqual((codigos.count(401), codigos.count(429)), (5, 35))
+
+    def test_salir_cierra_la_sesion_de_verdad(self):
+        self.c.entrar()
+        robada = Cliente(self.srv.server_port)
+        robada.cookie = self.c.cookie
+        self.assertEqual(robada.get("/nueva-pagina")[0], 200)
+        self.c.post("/salir", {"csrf": self.c.csrf()})
+        self.assertEqual(robada.get("/nueva-pagina")[0], 303)
+
+    def test_si_hay_demasiadas_entradas_a_la_vez_lo_dice(self):
+        with mock.patch.object(self.auth, "comprobar_clave", side_effect=Saturado):
+            codigo, texto, _ = self.c.entrar()
+        self.assertEqual(codigo, 503)
+        self.assertIn("demasiadas entradas a la vez", texto)
 
     def test_entrar_y_salir(self):
         codigo, _, r = self.c.entrar()
@@ -243,8 +278,15 @@ class TestSesion(ConServidor):
         self.assertEqual(self.c.get("/nueva-pagina")[0], 303)
 
     def test_cookie_segura_tras_un_proxy_https(self):
-        _, _, r = self.c.post("/entrar", {"clave": CLAVE}, cabeceras={"X-Forwarded-Proto": "https"})
+        https = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.7"}
+        _, _, r = self.c.post("/entrar", {"clave": CLAVE}, cabeceras=https)
         self.assertIn("Secure", r.getheader("Set-Cookie"))
+        self.assertTrue(r.getheader("Set-Cookie").startswith("__Host-centinela="))
+        self.assertIn("max-age=", r.getheader("Strict-Transport-Security"))
+        self.assertEqual(self.c.pedir("GET", "/nueva-pagina", cabeceras=https)[0], 200)
+        # Una cookie sin el prefijo la puede haber puesto otra web del mismo dominio.
+        self.c.cookie = self.c.cookie.removeprefix("__Host-")
+        self.assertEqual(self.c.pedir("GET", "/nueva-pagina", cabeceras=https)[0], 303)
 
     def test_csrf_y_origen(self):
         self.c.entrar()
@@ -254,7 +296,45 @@ class TestSesion(ConServidor):
         codigo, _, _ = self.c.post("/nueva-pagina", {**datos, "csrf": token},
                                    cabeceras={"Origin": "https://malo.example"})
         self.assertEqual(codigo, 403)
+        codigo, _, _ = self.c.post("/nueva-pagina", {**datos, "csrf": token},
+                                   cabeceras={"Sec-Fetch-Site": "same-site"})
+        self.assertEqual(codigo, 403)
         self.assertEqual(self.c.post("/nueva-pagina", {**datos, "csrf": token})[0], 303)
+
+    def test_cabeceras_en_todas_las_respuestas(self):
+        for ruta in ("/entrar", "/estado", "/estilos.css", "/no-existe"):
+            with self.subTest(ruta):
+                r = self.c.get(ruta)[2]
+                self.assertEqual((r.getheader("X-Frame-Options"), r.getheader("X-Content-Type-Options"),
+                                  r.getheader("Cross-Origin-Opener-Policy")), ("DENY", "nosniff", "same-origin"))
+                self.assertIsNone(r.getheader("Strict-Transport-Security"))
+
+    def test_otra_web_no_puede_hacerse_pasar_por_este_equipo(self):
+        for nombre, codigo in (("localhost:8020", 200), ("[::1]:8020", 200), ("192.168.1.9", 200),
+                               ("malo.example", 421), ("", 421), ("[", 421)):
+            with self.subTest(nombre):
+                self.assertEqual(self.c.pedir("GET", "/entrar", cabeceras={"Host": nombre})[0], codigo)
+
+
+class TestDesdeFuera(ConServidor):
+    general = ('dominios = ["Centinela.ejemplo.com"]\nclave_desde_fuera = false\ntimon = "https://timon.ejemplo.com/"\n')
+    FUERA = {"Host": "centinela.ejemplo.com", "CF-Connecting-IP": "203.0.113.7", "X-Forwarded-Proto": "https"}
+
+    def test_la_clave_solo_vale_en_el_servidor(self):
+        with mock.patch.object(self.auth, "comprobar_clave") as comprobar:
+            codigo, texto, r = self.c.post("/entrar", {"clave": CLAVE}, cabeceras=self.FUERA)
+            comprobar.assert_not_called()
+        self.assertEqual((codigo, r.getheader("Set-Cookie")), (403, None))
+        self.assertIn('href="https://timon.ejemplo.com/abrir/centinela"', texto)
+        self.assertNotIn('name="clave"', texto)
+        self.assertNotIn('name="clave"', self.c.pedir("GET", "/entrar", cabeceras=self.FUERA)[1])
+        self.assertIn('name="clave"', self.c.get("/entrar")[1])
+        self.assertEqual(self.c.entrar()[0], 303)
+
+    def test_solo_responde_a_sus_nombres(self):
+        self.assertEqual(self.c.pedir("GET", "/estado", cabeceras={**self.FUERA, "Host": "otro.ejemplo.com"})[0], 421)
+        self.assertEqual(self.c.pedir("GET", "/estado", cabeceras=self.FUERA)[0], 200)
+
 
 class TestSinClave(ConServidor):
     con_clave = False
@@ -263,7 +343,8 @@ class TestSinClave(ConServidor):
     def test_solo_lectura(self):
         texto = self.c.get("/")[1]
         self.assertIn("python3 -m centinela clave", texto)
-        self.assertEqual(self.c.entrar("lo-que-sea-largo")[0], 401)
+        with self.assertLogs("centinela", "WARNING"):
+            self.assertEqual(self.c.entrar("lo-que-sea-largo")[0], 401)
 
 
 class TestAdministrar(ConServidor):
@@ -331,6 +412,28 @@ class TestAdministrar(ConServidor):
         self.post("/app/web/borrar")
         self.assertFalse((self.rutas.apps / "web.toml").exists())
         self.assertIsNone(self.monitor.config.app("web"))
+
+    def test_un_fichero_solo_de_las_carpetas_permitidas(self):
+        carpeta = self.rutas.config.parent
+        (carpeta / "copias").mkdir()
+        (carpeta / "secreto").write_text("no me leas")
+        (carpeta / "copias" / "atajo").symlink_to(carpeta / "secreto")
+        nueva = {"nombre": "copia", "o_ruta": str(carpeta / "copias" / "estado.json")}
+        codigo, texto, _ = self.post("/app/web/nueva?tipo=fichero", nueva)
+        self.assertEqual(codigo, 422)
+        self.assertIn("ahora: ninguna", texto)
+        self.rutas.general.write_text(f'[general]\ncarpetas_ficheros = ["{carpeta}/copias"]\n')
+        self.monitor.recargar(forzar=True)
+        for mala in (carpeta / "secreto", carpeta / "copias" / ".." / "secreto", carpeta / "copias" / "atajo", "/etc/passwd", "~/.ssh/id"):
+            with self.subTest(mala):
+                self.assertEqual(self.post("/app/web/nueva?tipo=fichero", {**nueva, "o_ruta": str(mala)})[0], 422)
+        self.assertEqual(self.post("/app/web/nueva?tipo=fichero", nueva)[0], 303)
+        # Lo que se ha escrito a mano en el fichero de la app manda: se puede cambiar lo demás, pero no llevarlo a otro sitio.
+        self.escribir_app("web", WEB + f'\n[[comprobacion]]\nnombre = "a-mano"\ntipo = "fichero"\nruta = "{carpeta}/secreto"\n')
+        self.monitor.recargar(forzar=True)
+        editada = {"nombre": "a-mano", "activa": "1", "o_ruta": f"{carpeta}/secreto", "o_horas_maximas": "5"}
+        self.assertEqual(self.post("/app/web/c/a-mano/editar", editada)[0], 303)
+        self.assertEqual(self.post("/app/web/c/a-mano/editar", {**editada, "o_ruta": f"{carpeta}/otro"})[0], 422)
 
     def test_mantenimiento_a_mano(self):
         self.falso.fallan = {"http://web/"}

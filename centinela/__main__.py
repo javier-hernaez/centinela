@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import getpass
 import logging
@@ -11,9 +12,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Iterator
 
 from .almacen import Almacen
-from .autenticacion import Autenticacion
+from .autenticacion import MINIMO_CLAVE, Autenticacion
 from .config import ErrorConfig, Rutas, cargar
 from .descubrimiento import candidatos_docker
 from . import avisos, sistema
@@ -36,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     ordenes.add_parser("descubrir", help="lista los contenedores en marcha que nadie vigila")
     clave = ordenes.add_parser("clave", help="crea o cambia la clave de administración del panel")
     clave.add_argument("--quitar", action="store_true", help="borra la clave (panel solo lectura)")
+    sesiones = ordenes.add_parser("sesiones", help="lista quién tiene el panel abierto")
+    sesiones.add_argument("--cerrar", action="store_true", help="cierra todas las sesiones")
     ordenes.add_parser("probar-aviso", help="manda un aviso de prueba a la dirección de [avisos]")
     ordenes.add_parser("rutas", help="muestra dónde están la configuración y los datos")
     demo = ordenes.add_parser("demo", help="panel de ejemplo con apps ficticias e historial "
@@ -58,7 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         if orden == "descubrir":
             return descubrir(rutas)
         if orden == "clave":
-            return fijar_clave(rutas, args.quitar)
+            with _acceso(rutas) as auth:
+                return fijar_clave(auth, args.quitar)
+        if orden == "sesiones":
+            with _acceso(rutas) as auth:
+                return ver_sesiones(auth, args.cerrar)
         if orden == "probar-aviso":
             return probar_aviso(rutas)
         print(f"configuración: {rutas.config}\napps:          {rutas.apps}\n"
@@ -76,7 +84,7 @@ def servir(rutas: Rutas, almacen: Almacen | None = None, ejecutar=None,
     opciones = {"ejecutar": ejecutar} if ejecutar else {"arranque": sistema.arranque}
     monitor = Monitor(rutas, almacen, **opciones)
     g = monitor.config.general
-    servidor = crear_servidor(monitor, Autenticacion(rutas.datos), g.host,
+    servidor = crear_servidor(monitor, Autenticacion(rutas.datos, almacen), g.host,
                               g.puerto if puerto is None else puerto)
     parar = threading.Event()
 
@@ -161,13 +169,38 @@ def probar_aviso(rutas: Rutas) -> int:
     return 0
 
 
-def fijar_clave(rutas: Rutas, quitar: bool) -> int:
-    auth = Autenticacion(rutas.datos)
+@contextlib.contextmanager
+def _acceso(rutas: Rutas) -> Iterator[Autenticacion]:
+    almacen = Almacen(rutas.base_de_datos)
+    try:
+        yield Autenticacion(rutas.datos, almacen)
+    finally:
+        almacen.cerrar()
+
+
+def ver_sesiones(auth: Autenticacion, cerrar: bool) -> int:
+    if cerrar:
+        print(f"Sesiones cerradas: {auth.cerrar_sesiones()}.")
+        return 0
+    lista = auth.sesiones()
+    if not lista:
+        print("No hay sesiones abiertas.")
+    for s in lista:
+        print(f"- desde {s.ip or '?'}, abierta el {_fecha(s.creada)}, usada el {_fecha(s.usada)}\n"
+              f"  {s.agente or '(navegador desconocido)'}")
+    return 0
+
+
+def _fecha(ts: int) -> str:
+    return time.strftime("%d-%m-%Y %H:%M", time.localtime(ts))
+
+
+def fijar_clave(auth: Autenticacion, quitar: bool) -> int:
     if quitar:
         auth.quitar_clave()
         print("Clave borrada: el panel queda en solo lectura.")
         return 0
-    clave = getpass.getpass("Nueva clave (mínimo 10 caracteres): ")
+    clave = getpass.getpass(f"Nueva clave (mínimo {MINIMO_CLAVE} caracteres): ")
     if clave != getpass.getpass("Repítela: "):
         print("Las claves no coinciden.", file=sys.stderr)
         return 1
