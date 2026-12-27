@@ -196,6 +196,20 @@ veces y, si aun así no sale, lo dice en el panel. `python3 -m centinela
 probar-aviso` envía uno de prueba. El mensaje lleva los nombres de lo que
 falla: con un servicio público, elige un tema que nadie pueda adivinar.
 
+## Entrar desde Timón
+
+[Timón](https://github.com/javier-hernaez/timon) es un panel para llevar las
+apps y los repos de un servidor. Si usas los dos, puede abrir Centinela con la
+sesión ya iniciada. Comparten un secreto, que se crea en la carpeta de Timón:
+
+```sh
+python3 -m timon pase centinela --en ~/.local/share/centinela/timon
+```
+
+En su `timon.toml`, la app `centinela` lleva `pase = "/entrar/timon"`. Mientras
+ese fichero no exista, Centinela no acepta a nadie por esta vía; para dejar de
+aceptarlo, basta con borrarlo. La clave sigue funcionando como siempre.
+
 ## Configuración general
 
 `~/.config/centinela/centinela.toml` (todo opcional):
@@ -223,6 +237,7 @@ centinela/
   monitor.py      rondas en paralelo, umbral de fallos, incidentes, recarga en caliente
   almacen.py      historial en SQLite: muestras 7 días, agregados por hora 400 días
   autenticacion.py  clave con scrypt, sesión firmada con HMAC, CSRF, límite de intentos
+  pases.py        entrada desde Timón con un pase firmado de un solo uso (opcional)
   sistema.py      estado de la máquina: arranque, carga, memoria, disco, temperatura
   explicaciones.py  qué comprueba cada tipo y qué significa cada fallo, en lenguaje llano
   web/            servidor HTTP, gráficas SVG y diagnóstico de causas comunes

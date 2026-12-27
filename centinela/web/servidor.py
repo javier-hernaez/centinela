@@ -14,6 +14,7 @@ from ..autenticacion import DURACION_SESION, Autenticacion
 from ..config import ErrorConfig, borrar_app, guardar_app, leer_toml, nuevo_id
 from ..descubrimiento import candidatos_docker
 from ..monitor import Monitor
+from ..pases import PaseNoValido
 from ..tipos import TIPOS, ErrorValidacion
 from . import vistas
 from .vistas import Vista
@@ -28,7 +29,9 @@ TIPOS_ESTATICOS = {".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
 # Sin sesión: el navegador pide el manifiesto y los iconos sin la cookie.
 ESTATICOS_PUBLICOS = ("estilos.css", "icono.svg", "icono-180.png", "icono-192.png",
                       "icono-512.png", "manifest.webmanifest")
-SIEMPRE_ABIERTAS = {"/estado", "/entrar", *(f"/{n}" for n in ESTATICOS_PUBLICOS)}
+# Aquí llega el formulario que manda Timón: es la única ruta que los acepta de otro origen.
+RUTA_PASE = "/entrar/timon"
+SIEMPRE_ABIERTAS = {"/estado", "/entrar", RUTA_PASE, *(f"/{n}" for n in ESTATICOS_PUBLICOS)}
 # Lo llaman tareas programadas, sin sesión: la clave de la propia dirección es el permiso.
 PREFIJO_LATIDO = "/latido/"
 CSP = ("default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
@@ -126,9 +129,10 @@ def crear_servidor(monitor: Monitor, auth: Autenticacion, host: str, puerto: int
             return galleta[COOKIE].value if COOKIE in galleta else None
 
         def _leer_formulario(self) -> dict[str, list[str]]:
-            # Además del token CSRF, se rechaza cualquier POST que venga de otro origen.
+            # Además del token CSRF, se rechaza cualquier POST que venga de otro origen
+            # (menos el de Timón, que trae su propia firma).
             origen = self.headers.get("Origin")
-            if origen and origen != "null":
+            if origen and origen != "null" and self.ruta != RUTA_PASE:
                 if urllib.parse.urlsplit(origen).netloc != self.headers.get("Host"):
                     raise Respuesta(403, vistas.error(self.vista, 403, "Origen no permitido"))
             try:
@@ -248,9 +252,23 @@ def _rutas():
             raise Respuesta(429, vistas.entrar(h.vista, "Demasiados intentos. Espera unos minutos."))
         if not auth.comprobar_clave(h.campo("clave") or ""):
             raise Respuesta(401, vistas.entrar(h.vista, "Clave incorrecta."))
-        seguro = "; Secure" if h.es_https() else ""
-        raise redirigir("/", {"Set-Cookie": f"{COOKIE}={auth.crear_sesion()}; Path=/; HttpOnly; "
-                                            f"SameSite=Strict; Max-Age={DURACION_SESION}{seguro}"})
+        raise redirigir("/", _galleta(h))
+
+    @r("POST", RUTA_PASE)
+    def entrar_con_pase(h):
+        auth: Autenticacion = h.server.auth
+        if not auth.pases.activos:
+            raise Respuesta(404, vistas.error(h.vista, 404, "No existe esta página"))
+        if not h.vista.hay_clave:
+            raise redirigir("/entrar")
+        try:
+            auth.pases.comprobar(h.campo("pase") or "", h.headers.get("Host", ""))
+        except PaseNoValido as e:
+            if not h.admin:
+                log.warning("pase de Timón rechazado: %s", e)
+                raise Respuesta(403, vistas.entrar(h.vista, "Este pase ya no vale. Vuelve a abrir Centinela "
+                                                            "desde Timón o entra con la clave."))
+        raise Respuesta(200, vistas.adentro(), {} if h.admin else _galleta(h))
 
     @r("POST", r"/salir", admin=True)
     def salir(h):
@@ -460,6 +478,13 @@ def _rutas():
 
 
 # --- ayudas de las rutas -------------------------------------------------------
+
+def _galleta(h) -> dict:
+    """La cabecera que abre una sesión nueva."""
+    seguro = "; Secure" if h.es_https() else ""
+    return {"Set-Cookie": f"{COOKIE}={h.server.auth.crear_sesion()}; Path=/; HttpOnly; "
+                          f"SameSite=Strict; Max-Age={DURACION_SESION}{seguro}"}
+
 
 def _app(h, app_id):
     app = h.vista.config.app(app_id)

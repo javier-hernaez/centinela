@@ -20,6 +20,15 @@ def entrar(v: Vista, error: str = "") -> str:
     return pagina(v, "Entrar", cuerpo)
 
 
+def adentro() -> str:
+    """Paso al panel tras abrir una sesión desde otra web. La cookie es SameSite=Strict: si se
+    redirigiera, el navegador no la mandaría y volvería a salir la entrada."""
+    return ('<!doctype html><html lang="es"><head><meta charset="utf-8">'
+            '<meta name="color-scheme" content="light dark">'
+            '<meta http-equiv="refresh" content="0;url=/"><title>Centinela</title></head>'
+            '<body><a href="/">Entrar en Centinela</a></body></html>')
+
+
 def _entrada(nombre: str, etiqueta: str, valor: str = "", ayuda: str = "",
              obligatorio: bool = False, tipo: str = "text", extra: str = "") -> str:
     requerido = " required" if obligatorio else ""

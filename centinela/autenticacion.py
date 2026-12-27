@@ -3,6 +3,7 @@
 La clave se guarda como hash scrypt en `<datos>/clave`. La sesión es una
 cookie firmada con HMAC (secreto aleatorio en `<datos>/secreto`) que incluye
 una huella del hash: cambiar la clave cierra todas las sesiones abiertas.
+También se puede entrar desde Timón, si comparten un secreto en `<datos>/timon`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import secrets
 import threading
 import time
 from pathlib import Path
+
+from .pases import Pases
 
 DURACION_SESION = 30 * 86400
 N, R, P = 2**14, 8, 1
@@ -37,6 +40,7 @@ class Autenticacion:
     def __init__(self, carpeta_datos: Path):
         self._ruta_clave = carpeta_datos / "clave"
         self._ruta_secreto = carpeta_datos / "secreto"
+        self.pases = Pases(carpeta_datos / "timon")
         self._fallos: list[float] = []
         self._cerrojo = threading.Lock()
 
