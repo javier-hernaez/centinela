@@ -6,8 +6,9 @@ import hmac
 import logging
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -15,7 +16,7 @@ from . import tipos
 from .almacen import GLOBAL, Almacen
 from .avisos import Avisador, Cambio
 from .config import App, Comprobacion, Config, ErrorConfig, Rutas, cargar
-from .tipos import Contexto, Latido, Resultado
+from .tipos import A_RATOS, Contexto, Latido, Resultado, ventana_a_ratos
 from .tipos.latido import huella
 
 log = logging.getLogger("centinela")
@@ -34,6 +35,10 @@ class Seguimiento:
     # Falla, pero es de esperar y no cuenta como caída: «arrancando» (el servidor
     # se acaba de encender) o «mantenimiento». Vacío si no es el caso.
     espera: str = ""
+    # Últimos resultados y si está en fallo por fallar a ratos.
+    recientes: deque[bool] = field(default_factory=deque)
+    a_ratos: bool = False
+    ultimo_error: str = ""
 
 
 class Monitor:
@@ -134,7 +139,8 @@ class Monitor:
         for clave, inc in self.almacen.incidentes_abiertos().items():
             self._seguimiento[clave] = Seguimiento(
                 Resultado(False, inc.detalle), fallos_seguidos=umbral, en_fallo=True,
-                desde=inc.inicio, primer_fallo=inc.inicio)
+                desde=inc.inicio, primer_fallo=inc.inicio,
+                a_ratos=inc.detalle.startswith(A_RATOS), ultimo_error=inc.detalle.removeprefix(A_RATOS))
 
     # --- rondas ------------------------------------------------------------
 
@@ -241,6 +247,7 @@ class Monitor:
             if s.espera != espera:
                 s.espera, s.desde = espera, ahora
             s.fallos_seguidos = 0
+            s.recientes.clear()
             return
         if s.espera:
             # Ya responde (o se acabó el margen): se empieza a contar desde aquí.
@@ -251,7 +258,13 @@ class Monitor:
             if s.fallos_seguidos == 0:
                 s.primer_fallo = ahora
             s.fallos_seguidos += 1
+            s.ultimo_error = r.detalle
+        s.recientes.append(r.ok)
+        s.a_ratos = self._falla_a_ratos(s, umbral)
         en_fallo = s.fallos_seguidos >= umbral
+        if s.a_ratos and not en_fallo:
+            en_fallo = True
+            r = s.resultado = replace(r, ok=False, detalle=A_RATOS + s.ultimo_error)
         if en_fallo == s.en_fallo:
             return
         s.en_fallo = en_fallo
@@ -263,6 +276,20 @@ class Monitor:
             log.info("%s: recuperada (%s)", c.etiqueta, r.detalle)
             self.almacen.cerrar_incidente(c.clave, int(ahora))
         self._cambios.append(Cambio(c.etiqueta, en_fallo, r.detalle, s.desde))
+
+    @staticmethod
+    def _falla_a_ratos(s: Seguimiento, umbral: int) -> bool:
+        """Si acierta y falla sin parar. Una caída normal se cierra con el primer acierto."""
+        cuantos, demasiados = ventana_a_ratos(umbral)
+        while len(s.recientes) > cuantos:
+            s.recientes.popleft()
+        if s.a_ratos:
+            return len(s.recientes) < demasiados or not all(list(s.recientes)[-demasiados:])
+        if s.en_fallo:
+            if s.fallos_seguidos < umbral:
+                s.recientes.clear()
+            return False
+        return s.recientes.count(False) >= demasiados
 
     def bucle(self, parar: threading.Event) -> None:
         while not parar.is_set():

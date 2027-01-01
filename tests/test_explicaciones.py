@@ -38,6 +38,14 @@ class TestExplicaciones(unittest.TestCase):
         self.assertIn("no contiene el texto", explicar(c, "HTTP 200, falta el texto esperado").significa)
         self.assertIn("Códigos esperados", explicar(c, "HTTP 401").hacer[0])
         self.assertIn("«raro»", explicar(c, "raro").significa)
+        a_ratos = explicar(c, "falla a ratos: HTTP 502").significa
+        self.assertTrue(a_ratos.startswith("Unas veces responde bien"))
+        self.assertIn("app que hay detrás", a_ratos)
+
+    def test_latido_que_no_llega(self):
+        c = comprobacion("latido", clave="una-clave-de-prueba", cada_minutos=60)
+        self.assertIn("al menos una vez", explicar(c, "sin latido: no ha avisado nunca").significa)
+        self.assertIn("demasiado tiempo", explicar(c, "sin latido desde hace 3 h").significa)
 
     def test_fecha_antigua(self):
         c = comprobacion("http", url="http://127.0.0.1:8080/estado", campo_fecha="version", max_dias=30)
@@ -52,6 +60,7 @@ class TestExplicaciones(unittest.TestCase):
         self.assertIn("memoria", x.significa)
         varios = explicar(c, "web: reiniciándose en bucle; db: en marcha pero unhealthy").significa
         self.assertIn("«web», «db»", varios)
+        self.assertIn("«db» no tiene contenedor", explicar(c, "db: no existe").significa)
         self.assertIn("Docker no contesta", explicar(c, "sin respuesta en 5 s").significa)
         # Los nombres van entre comillas en las órdenes.
         self.assertEqual(x.ordenes[0], "docker compose -p 'mi app' ps -a")

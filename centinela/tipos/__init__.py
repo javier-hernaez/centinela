@@ -18,6 +18,20 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
+# Con lo que empieza el detalle de lo que acierta y falla sin parar.
+A_RATOS = "falla a ratos: "
+
+
+def ventana_a_ratos(umbral: int) -> tuple[int, int]:
+    """Cuántos resultados se miran para ver si falla a ratos, y cuántos fallos son demasiados.
+
+    Lo que acierta y falla sin parar no llega nunca a los fallos seguidos que abren
+    un incidente. Con un umbral de 2 cuenta como caída si falla 5 de las últimas 10
+    veces, y se da por arreglado tras 5 aciertos seguidos.
+    """
+    return 5 * umbral, 2 * umbral + 1
+
+
 class ErrorValidacion(Exception):
     """Opciones de una comprobación que no tienen sentido."""
 

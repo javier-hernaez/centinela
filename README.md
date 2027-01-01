@@ -107,7 +107,9 @@ pueden añadir en las carpetas de `carpetas_ficheros` (en `centinela.toml`). En
 los ficheros de `apps/`, escritos a mano, valen todas.
 
 Una comprobación tiene que fallar dos rondas seguidas (configurable) para
-abrir un incidente: así un fallo suelto no da una falsa alarma. Los incidentes
+abrir un incidente: así un fallo suelto no da una falsa alarma. También se abre
+si falla a ratos (cinco de las últimas diez veces), y entonces no se cierra hasta
+que responde bien cinco veces seguidas. Los incidentes
 sobreviven a los reinicios de Centinela. El panel solo enseña los que siguen
 abiertos; los resueltos cuentan para la disponibilidad, pero no se listan.
 

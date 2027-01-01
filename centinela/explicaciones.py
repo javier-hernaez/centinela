@@ -13,6 +13,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 from .config import Comprobacion, General
+from .tipos import A_RATOS, ventana_a_ratos
 
 # Errores que apuntan a Docker y no a un contenedor.
 ERRORES_DOCKER = ("sin respuesta", "conexión rechazada", "conexión cortada", "no encontrado",
@@ -104,7 +105,9 @@ def cuando_se_da_por_caida(g: General) -> str:
     n = g.fallos_para_alerta
     if n == 1:
         return "Se da por caída en cuanto falla una vez."
-    return f"Se da por caída tras {n} fallos seguidos (unos {n * g.intervalo:g} s)."
+    cuantos, demasiados = ventana_a_ratos(n)
+    return (f"Se da por caída tras {n} fallos seguidos (unos {n * g.intervalo:g} s), "
+            f"o si falla a ratos: {demasiados} de las últimas {cuantos} veces.")
 
 
 # --- qué significa un fallo ----------------------------------------------------
@@ -112,10 +115,14 @@ def cuando_se_da_por_caida(g: General) -> str:
 def explicar(c: Comprobacion, detalle: str) -> Explicacion:
     base = {"http": _http, "tcp": _tcp, "docker": _docker, "systemd": _systemd,
             "fichero": _fichero, "latido": _latido}.get(c.tipo)
+    a_ratos, detalle = detalle.startswith(A_RATOS), detalle.removeprefix(A_RATOS)
     e = base(detalle) if base else None
     if e is None:
         e = Explicacion(f"La comprobación ha fallado con este mensaje: «{detalle}».")
-    return Explicacion(e.significa, e.hacer, _ordenes(c))
+    significa = e.significa
+    if a_ratos:
+        significa = f"Unas veces responde bien y otras no. Cuando falla: {significa}"
+    return Explicacion(significa, e.hacer, _ordenes(c))
 
 
 def _conexion(detalle: str) -> Explicacion | None:

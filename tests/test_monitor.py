@@ -80,6 +80,49 @@ class TestMonitor(ConInstancia):
         [inc] = self.almacen.incidentes(["web/salud"])
         self.assertIsNotNone(inc.fin)
 
+    def rondas(self, patron):
+        """Una ronda por letra: «F» falla, «.» responde."""
+        for letra in patron:
+            self.falso.fallan = {"http://web/"} if letra == "F" else set()
+            self.m.ronda()
+
+    def test_lo_que_falla_a_ratos_tambien_abre_incidente(self):
+        self.rondas("F.F.F.F.")
+        self.assertEqual(self.m.instantanea()["estado"], "ok")
+        self.rondas("F")
+        self.assertEqual(self.m.instantanea()["fallan"], ["Web/salud"])
+        self.rondas(".")        # acertar una vez no lo arregla
+        e = self.m.instantanea()
+        self.assertEqual(e["fallan"], ["Web/salud"])
+        self.assertEqual(self.m.seguimiento("web/salud").resultado.detalle, "falla a ratos: HTTP 500")
+        self.rondas("...")
+        self.assertEqual(self.m.instantanea()["estado"], "fallo")
+        self.rondas(".")
+        self.assertEqual(self.m.instantanea()["estado"], "ok")
+        [inc] = self.almacen.incidentes(["web/salud"])
+        self.assertEqual(inc.detalle, "falla a ratos: HTTP 500")
+        self.assertIsNotNone(inc.fin)
+
+    def test_fallos_sueltos_muy_separados_no_abren_incidente(self):
+        self.rondas("F..." * 8)
+        self.assertEqual(self.almacen.incidentes(["web/salud"]), [])
+
+    def test_una_caida_normal_se_cierra_con_el_primer_acierto(self):
+        self.rondas("FFFFFFFF")
+        self.assertEqual(self.m.instantanea()["estado"], "fallo")
+        self.rondas(".")
+        self.assertEqual(self.m.instantanea()["estado"], "ok")
+        self.rondas("F.")       # lo de antes ya no cuenta
+        self.assertEqual(self.m.instantanea()["estado"], "ok")
+
+    def test_lo_que_falla_a_ratos_sobrevive_a_un_reinicio(self):
+        self.rondas("F.F.F.F.F")
+        self.m = Monitor(self.rutas, self.almacen, ejecutar=self.falso)
+        self.rondas(".")
+        self.assertEqual(self.m.seguimiento("web/salud").resultado.detalle, "falla a ratos: HTTP 500")
+        self.rondas("....")
+        self.assertEqual(self.almacen.incidentes_abiertos(), {})
+
     def test_el_incidente_sobrevive_a_un_reinicio(self):
         self.falso.fallan = {"http://web/"}
         self.m.ronda()
