@@ -17,6 +17,8 @@ from . import Campo, Contexto, ErrorValidacion, Resultado, Tipo
 # Lo que se lee como mucho del fichero para buscar texto o interpretar el JSON.
 LECTURA_MAXIMA = 64 * 1024
 DATOS_JSON_MAXIMOS = 12
+# Un reloj que baila unos minutos es normal; una fecha de mañana taparía días sin copia.
+ADELANTO_ADMITIDO = 5 * 60
 
 
 def _validar(o: dict) -> None:
@@ -60,6 +62,8 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     datos.update(_datos_json(texto))
 
     maximo = o.get("horas_maximas", 26)
+    if edad < -ADELANTO_ADMITIDO:
+        return Resultado(False, "con fecha del futuro", datos=datos)
     if edad > maximo * 3600:
         return Resultado(False, f"sin actualizar desde hace {_hace(edad)}", datos=datos)
     if o.get("contiene") and o["contiene"] not in texto:

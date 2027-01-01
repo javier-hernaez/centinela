@@ -62,6 +62,7 @@ class TestExplicaciones(unittest.TestCase):
         self.assertIn("más de 36 h", que_se_comprueba(c, General()))
         self.assertIn("no se ha ejecutado", explicar(c, "sin actualizar desde hace 2 días").significa)
         self.assertIn("error", explicar(c, "falta el texto esperado").significa)
+        self.assertIn("aún no ha llegado", explicar(c, "con fecha del futuro").significa)
         self.assertEqual(explicar(c, "no encontrado").ordenes,
                          ["ls -l --time-style=long-iso ~/copias/estado.json",
                           "head -c 2000 ~/copias/estado.json"])

@@ -1,3 +1,4 @@
+import io
 import os
 import socket
 import stat
@@ -10,6 +11,7 @@ from unittest import mock
 
 from centinela.tipos import TIPOS, Campo, Contexto, ErrorValidacion, ejecutar
 from centinela.tipos.docker import evaluar_contenedor
+from centinela.tipos.http import LIMITE_CUERPO, _leer_cuerpo
 
 from .utilidades import DockerFalso, ServidorDePrueba, contenedor, puerto_cerrado
 
@@ -99,6 +101,31 @@ class TestHttp(unittest.TestCase):
             self.s.cuerpo = cuerpo
             r = ejecutar("http", opciones, CTX)
             self.assertEqual((r.ok, r.detalle), (False, "HTTP 200, sin fecha en «version»"))
+
+    def test_fecha_del_futuro(self):
+        opciones = {"url": self.s.url, "campo_fecha": "version", "max_dias": 30}
+        self.s.cuerpo = b'{"version": "2999-01-01"}'
+        r = ejecutar("http", opciones, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "«version» tiene una fecha del futuro"))
+
+    def test_una_respuesta_a_cuentagotas_no_bloquea_la_ronda(self):
+        class Goteo(io.RawIOBase):
+            leidos = 0
+
+            def read1(self, _n):
+                self.leidos += 1
+                time.sleep(0.05)
+                return b"."
+
+        goteo = Goteo()
+        with self.assertRaises(TimeoutError):
+            _leer_cuerpo(goteo, 0.3)
+        self.assertLess(goteo.leidos, 20)
+
+    def test_un_cuerpo_largo_se_lee_hasta_el_limite(self):
+        self.s.cuerpo = b"x" * (LIMITE_CUERPO - 3) + b"fin" + b"mas"
+        self.assertTrue(ejecutar("http", {"url": self.s.url, "contiene": "fin"}, CTX).ok)
+        self.assertFalse(ejecutar("http", {"url": self.s.url, "contiene": "mas"}, CTX).ok)
 
     def test_fecha_necesita_los_dos_campos(self):
         with self.assertRaises(ErrorValidacion):
@@ -258,6 +285,13 @@ class TestFichero(unittest.TestCase):
         self.escribir("hecho", 24 * 5)
         r = ejecutar("fichero", {"ruta": str(self.ruta)}, CTX)
         self.assertEqual(r.detalle, "sin actualizar desde hace 5 días")
+
+    def test_una_fecha_del_futuro_no_es_reciente(self):
+        self.escribir("hecho", -48)
+        r = ejecutar("fichero", {"ruta": str(self.ruta)}, CTX)
+        self.assertEqual((r.ok, r.detalle), (False, "con fecha del futuro"))
+        self.escribir("hecho", -0.05)   # tres minutos: los relojes no van clavados
+        self.assertTrue(ejecutar("fichero", {"ruta": str(self.ruta)}, CTX).ok)
 
     def test_falta_el_texto(self):
         self.escribir('{"resultado": "error"}')

@@ -38,7 +38,7 @@ def leer(texto: str) -> Ventana:
     if not m:
         raise ValueError(f"«{texto}» no es una ventana válida; ejemplo: «dom 04:00-05:00»")
     inicio, fin = _minutos(m[2], m[3], texto), _minutos(m[4], m[5], texto)
-    if inicio == fin:
+    if inicio == fin and not (int(m[2]) == 0 and int(m[4]) == 24):  # «00:00-24:00» es el día entero
         raise ValueError(f"«{texto}» empieza y acaba a la misma hora")
     return Ventana(_dias(m[1], texto), inicio, fin)
 

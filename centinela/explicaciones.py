@@ -356,6 +356,11 @@ def _fichero(detalle: str) -> Explicacion | None:
             "ha ejecutado, o ha fallado antes de terminar.",
             ["Comprueba que la tarea programada (temporizador de systemd, cron…) siga activa.",
              "Mira su registro para ver si ha fallado."])
+    if detalle == "con fecha del futuro":
+        return Explicacion(
+            "El fichero tiene una fecha que aún no ha llegado, así que no se puede saber si es reciente: "
+            "el reloj del servidor se ha adelantado, o alguien le ha cambiado la fecha.",
+            ["Comprueba la hora del servidor con «timedatectl»."])
     if detalle == "falta el texto esperado":
         return Explicacion(
             "El fichero se ha actualizado, pero no dice lo que debería: lo normal es que la "

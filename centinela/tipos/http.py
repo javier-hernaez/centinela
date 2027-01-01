@@ -63,7 +63,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     with respuesta:
         codigo = respuesta.status
         lee_cuerpo = any(k in o for k in ("contiene", "campo_fecha", "campo_json"))
-        cuerpo = respuesta.read(LIMITE_CUERPO) if lee_cuerpo else b""
+        cuerpo = _leer_cuerpo(respuesta, ctx.tiempo_maximo) if lee_cuerpo else b""
         servidor = respuesta.headers.get("Server", "")
         url_final = respuesta.geturl()
     ms = round((time.monotonic() - inicio) * 1000)
@@ -98,6 +98,24 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     return Resultado(True, f"HTTP {codigo}", ms, datos)
 
 
+def _leer_cuerpo(respuesta, tiempo_maximo: float) -> bytes:
+    """Lee el cuerpo con un plazo para el total.
+
+    El del socket es por lectura: una respuesta que llega a cuentagotas no lo
+    agota nunca y dejaría colgada la ronda entera, con todas las demás apps.
+    """
+    limite = time.monotonic() + tiempo_maximo
+    cuerpo = b""
+    while len(cuerpo) < LIMITE_CUERPO:
+        trozo = respuesta.read1(LIMITE_CUERPO - len(cuerpo))
+        if not trozo:
+            break
+        cuerpo += trozo
+        if time.monotonic() > limite:
+            raise TimeoutError
+    return cuerpo
+
+
 def _comprobar_fecha(campo: str, max_dias: int, cuerpo: bytes, codigo: int, ms: int,
                      datos: dict[str, str]) -> Resultado:
     valor = _valor_json(cuerpo, campo)
@@ -106,6 +124,8 @@ def _comprobar_fecha(campo: str, max_dias: int, cuerpo: bytes, codigo: int, ms: 
         return Resultado(False, f"HTTP {codigo}, sin fecha en «{campo}»", ms, datos)
     dias = (datetime.now(timezone.utc).date() - fecha).days
     datos[f"«{campo}»"] = f"{valor} (hace {dias} días)"
+    if dias < -1:  # un día puede ser la zona horaria
+        return Resultado(False, f"«{campo}» tiene una fecha del futuro", ms, datos)
     if dias > max_dias:
         return Resultado(False, f"«{campo}» de hace {dias} días (máximo {max_dias})", ms, datos)
     return Resultado(True, f"HTTP {codigo}", ms, datos)

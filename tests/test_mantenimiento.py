@@ -35,9 +35,15 @@ class TestVentanas(unittest.TestCase):
         self.assertTrue(activa("lun 22:00-24:00", LUNES, 23, 59))
         self.assertFalse(activa("lun 22:00-24:00", MARTES, 0))
 
+    def test_el_dia_entero(self):
+        for hora in (0, 12, 23):
+            self.assertTrue(activa("dom 00:00-24:00", DOMINGO, hora, 59))
+            self.assertFalse(activa("dom 00:00-24:00", LUNES, hora))
+            self.assertFalse(activa("dom 00:00-24:00", SABADO, hora))
+
     def test_rechaza_lo_que_no_entiende(self):
         for malo in ("", "04:00", "lunes 04:00-05:00", "25:00-26:00", "04:61-05:00",
-                     "04:00-04:00", "lun-xxx 04:00-05:00"):
+                     "04:00-04:00", "00:00-00:00", "24:00-24:00", "lun-xxx 04:00-05:00"):
             with self.subTest(malo), self.assertRaises(ValueError):
                 leer(malo)
 
