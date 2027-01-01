@@ -96,7 +96,7 @@ rechazan, para que una errata no pase desapercibida.
 | tipo      | correcto si…                                                                | opciones |
 |-----------|------------------------------------------------------------------------------|----------|
 | `http`    | la URL responde 2xx/3xx (o el código indicado) y cumple lo que se le pida además: un texto, un valor de su JSON, una fecha de su JSON no muy antigua, un tiempo de respuesta máximo o días de validez del certificado | `url`, `estado_esperado`, `contiene`, `verificar_tls`, `campo_json`, `valor_json`, `campo_fecha`, `max_dias`, `latencia_maxima` (ms), `dias_certificado` |
-| `docker`  | el contenedor, o todos los de un proyecto de Compose, están en marcha y sanos | `contenedor` o `proyecto`, `ignorar` |
+| `docker`  | el contenedor, o todos los de un proyecto de Compose, están en marcha y sanos. Con un proyecto también echa en falta los servicios que otro necesita (`depends_on`) y los de `servicios` | `contenedor` o `proyecto`, `servicios`, `ignorar` |
 | `tcp`     | el puerto acepta conexiones                                                  | `host`, `puerto` |
 | `systemd` | la unidad está activa                                                        | `unidad`, `usuario` |
 | `fichero` | el fichero se ha modificado hace menos de `horas_maximas` (26 por defecto) y contiene el texto pedido. Si es JSON, sus valores se ven en el detalle | `ruta`, `horas_maximas`, `contiene` |
@@ -115,8 +115,8 @@ abiertos; los resueltos cuentan para la disponibilidad, pero no se listan.
 
 Para una tarea programada en otra máquina, o que no deja ningún fichero que
 mirar, está el tipo `latido`: al terminar, la tarea llama a una dirección con
-su clave. Si deja de llamar, salta la alarma; si termina mal, puede avisar sin
-esperar al plazo.
+su clave. Si deja de llamar, o no llega a hacerlo nunca, salta la alarma; si
+termina mal, puede avisar sin esperar al plazo.
 
 ```sh
 mi-tarea && curl -fsS -m 10 --retry 5 http://127.0.0.1:8020/latido/CLAVE \

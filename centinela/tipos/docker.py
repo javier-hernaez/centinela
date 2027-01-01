@@ -31,6 +31,9 @@ class _ConexionUnix(http.client.HTTPConnection):
         self.sock = s
 
 
+NO_EXISTE = "no existe"     # el servicio debería estar y no tiene contenedor
+
+
 class ErrorDocker(Exception):
     pass
 
@@ -119,6 +122,19 @@ def _duracion(delta) -> str:
 def _validar(o: dict) -> None:
     if bool(o.get("contenedor")) == bool(o.get("proyecto")):
         raise ErrorValidacion("indica «contenedor» o «proyecto» (uno de los dos)")
+    if o.get("servicios") and not o.get("proyecto"):
+        raise ErrorValidacion("«servicios» solo sirve con «proyecto»")
+    if repetidos := set(o.get("servicios", [])) & set(o.get("ignorar", [])):
+        raise ErrorValidacion(f"«{min(repetidos)}» no puede ser a la vez imprescindible e ignorado")
+
+
+def _dependencias(etiquetas: dict[str, str]) -> set[str]:
+    """Servicios que tienen que estar para que este funcione («db:service_healthy:false,…»).
+
+    Los que solo tienen que terminar (una migración) no cuentan: su contenedor puede no estar.
+    """
+    partes = [d.split(":") for d in etiquetas.get("com.docker.compose.depends_on", "").split(",") if d]
+    return {p[0] for p in partes if p[1:2] != ["service_completed_successfully"]}
 
 
 def _comprobar(o: dict, ctx: Contexto) -> Resultado:
@@ -131,6 +147,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         return Resultado(ok, detalle, datos={"Contenedor": resumen_contenedor(info)})
 
     ignorar = set(o.get("ignorar", []))
+    esperados = set(o.get("servicios", []))
     servicios = []
     for resumen in listar(ctx.socket_docker, ctx.tiempo_maximo, o["proyecto"]):
         etiquetas = resumen.get("Labels") or {}
@@ -138,6 +155,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         # Los `docker compose run` sueltos no forman parte del despliegue.
         if etiquetas.get("com.docker.compose.oneoff") == "True" or servicio in ignorar:
             continue
+        esperados |= _dependencias(etiquetas)
         info = docker_get(ctx.socket_docker, f"/containers/{resumen['Id']}/json",
                           ctx.tiempo_maximo)
         if info is None:  # desapareció entre las dos llamadas
@@ -146,6 +164,9 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
 
     if not servicios:
         return Resultado(False, "no hay contenedores del proyecto")
+    # Un contenedor borrado no sale en la lista: hay que echarlo en falta.
+    faltan = esperados - ignorar - {s for s, *_ in servicios}
+    servicios += [(s, False, NO_EXISTE, NO_EXISTE) for s in faltan]
     servicios.sort()
     datos = {s: linea for s, _, _, linea in servicios}
     malos = [f"{s}: {d}" for s, ok, d, _ in servicios if not ok]
@@ -165,6 +186,9 @@ TIPO = Tipo(
         Campo("proyecto", "Proyecto de Compose",
               ayuda="Vigila todos sus contenedores, también los que se añadan después"),
         Campo("contenedor", "o bien un contenedor concreto", ayuda="Nombre del contenedor"),
+        Campo("servicios", "Servicios que no pueden faltar", "lista_texto",
+              ayuda="Separados por comas. Falla si a alguno le han borrado el contenedor. "
+                    "Los que otro necesita (depends_on) ya se echan en falta solos"),
         Campo("ignorar", "Servicios que pueden estar parados", "lista_texto",
               ayuda="Separados por comas. Solo con proyecto"),
     ),

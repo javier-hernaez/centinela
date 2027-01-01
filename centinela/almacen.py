@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS latidos (
     mensaje TEXT    NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS esperas (
+    huella TEXT    PRIMARY KEY,     -- de la misma clave que en `latidos`
+    desde  INTEGER NOT NULL         -- cuándo se empezó a esperar su primer latido
+);
+
 CREATE TABLE IF NOT EXISTS pausas (
     app   TEXT    PRIMARY KEY,
     hasta INTEGER NOT NULL
@@ -197,6 +202,15 @@ class Almacen:
             self._db.execute("INSERT OR REPLACE INTO latidos (huella, ts, ok, mensaje) VALUES (?, ?, ?, ?)",
                              (huella, latido.ts, int(latido.ok), latido.mensaje))
 
+    def esperar_latidos(self, huellas: set[str], ahora: int) -> None:
+        """Apunta desde cuándo se espera cada latido y olvida los que ya no se vigilan."""
+        with self._cerrojo:
+            guardadas = {h for h, in self._db.execute("SELECT huella FROM esperas")}
+            self._db.executemany("DELETE FROM esperas WHERE huella = ?",
+                                 [(h,) for h in guardadas - huellas])
+            self._db.executemany("INSERT INTO esperas (huella, desde) VALUES (?, ?)",
+                                 [(h, ahora) for h in huellas - guardadas])
+
     def pausar(self, app_id: str, hasta: int) -> None:
         with self._cerrojo:
             self._db.execute("INSERT OR REPLACE INTO pausas (app, hasta) VALUES (?, ?)",
@@ -241,7 +255,10 @@ class Almacen:
             self._db.execute("DELETE FROM horas WHERE hora < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM incidentes WHERE fin < ?", (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM arranques WHERE inicio < ?", (ahora - RETENCION_HORAS,))
-            self._db.execute("DELETE FROM latidos WHERE ts < ?", (ahora - RETENCION_HORAS,))
+            # El último latido de una tarea que aún se vigila no se olvida, por viejo que sea:
+            # sin él parecería recién creada y volvería a estar en verde.
+            self._db.execute("DELETE FROM latidos WHERE ts < ? AND huella NOT IN (SELECT huella FROM esperas)",
+                             (ahora - RETENCION_HORAS,))
             self._db.execute("DELETE FROM pausas WHERE hasta < ?", (ahora,))
 
     # --- lectura -----------------------------------------------------------
@@ -394,6 +411,11 @@ class Almacen:
     def latido(self, huella: str) -> Latido | None:
         filas = self._consulta("SELECT ts, ok, mensaje FROM latidos WHERE huella = ?", (huella,))
         return Latido(filas[0][0], bool(filas[0][1]), filas[0][2]) if filas else None
+
+    def latido_desde(self, huella: str) -> int | None:
+        """Cuándo se empezó a esperar el primer latido de esa clave."""
+        filas = self._consulta("SELECT desde FROM esperas WHERE huella = ?", (huella,))
+        return filas[0][0] if filas else None
 
     def pausas(self, ahora: int) -> dict[str, int]:
         """Apps en mantenimiento puesto a mano → hasta cuándo."""

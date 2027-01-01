@@ -178,7 +178,9 @@ class Monitor:
         config = self.config
         g = config.general
         vigiladas = config.vigiladas()
-        ctx = Contexto(g.tiempo_maximo, g.docker, self.almacen.latido)
+        self.almacen.esperar_latidos(
+            {huella(c.opciones["clave"]) for c in vigiladas if c.tipo == "latido"}, int(time.time()))
+        ctx = Contexto(g.tiempo_maximo, g.docker, self.almacen.latido, self.almacen.latido_desde)
         resultados: dict[str, Resultado] = {}
         if vigiladas:
             with ThreadPoolExecutor(max_workers=min(16, len(vigiladas))) as pool:

@@ -116,8 +116,10 @@ class DockerFalso:
         self.dir.cleanup()
 
 
-def contenedor(servicio: str, estado: dict, proyecto: str = "p", oneoff: str = "False") -> dict:
+def contenedor(servicio: str, estado: dict, proyecto: str = "p", oneoff: str = "False",
+               depende_de: str = "") -> dict:
     return {"Labels": {"com.docker.compose.project": proyecto,
                        "com.docker.compose.service": servicio,
+                       "com.docker.compose.depends_on": depende_de,
                        "com.docker.compose.oneoff": oneoff},
             "State": estado}

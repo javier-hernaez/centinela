@@ -305,6 +305,11 @@ def _contenedor(problema: str) -> Explicacion | None:
             hacer.insert(0, "Mira la memoria del servidor (widget «Servidor»).")
         hacer.append("Vuelve a levantarlo con «docker compose up -d».")
         return Explicacion(f"está parado: {motivo}", hacer)
+    if problema == "no existe":
+        return Explicacion(
+            "no tiene contenedor: lo han borrado, o no se ha vuelto a crear.",
+            ["Levántalo con «docker compose up -d» en la carpeta de la app.",
+             "Si lo has quitado a propósito, quítalo también de la comprobación."])
     if problema == "created":
         return Explicacion("está creado pero nunca se ha llegado a arrancar.",
                            ["Arráncalo con «docker compose up -d»."])
@@ -376,6 +381,11 @@ def _fichero(detalle: str) -> Explicacion | None:
 
 
 def _latido(detalle: str) -> Explicacion | None:
+    if detalle == "sin latido: no ha avisado nunca":
+        return Explicacion(
+            "La tarea tendría que haber avisado ya al menos una vez y no lo ha hecho.",
+            ["Comprueba que la tarea lleve al final la orden que aparece aquí, con la clave correcta.",
+             "Comprueba que la tarea programada esté activa y mira su registro."])
     if detalle.startswith("sin latido"):
         return Explicacion(
             "La tarea lleva demasiado tiempo sin avisar: no se ha ejecutado, se ha quedado colgada o ha "

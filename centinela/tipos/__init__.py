@@ -45,6 +45,8 @@ class Contexto:
     socket_docker: str
     # Último latido recibido con una clave (por su huella; ver tipos/latido.py).
     latido: Callable[[str], Latido | None] | None = None
+    # Desde cuándo se espera el primero, para no esperarlo eternamente.
+    latido_desde: Callable[[str], int | None] | None = None
 
 
 @dataclass(frozen=True)

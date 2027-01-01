@@ -36,7 +36,11 @@ def _validar(o: dict) -> None:
 
 def _comprobar(o: dict, ctx: Contexto) -> Resultado:
     ultimo = ctx.latido(huella(o["clave"])) if ctx.latido else None
+    plazo = (o["cada_minutos"] + o.get("margen_minutos", 10)) * 60
     if ultimo is None:
+        desde = ctx.latido_desde(huella(o["clave"])) if ctx.latido_desde else None
+        if desde is not None and time.time() - desde > plazo:
+            return Resultado(False, "sin latido: no ha avisado nunca")
         # Recién creada: no es una caída, aún no le ha tocado ejecutarse.
         return Resultado(True, "esperando el primer latido")
     edad = time.time() - ultimo.ts
@@ -45,7 +49,7 @@ def _comprobar(o: dict, ctx: Contexto) -> Resultado:
         datos["Mensaje"] = ultimo.mensaje
     if not ultimo.ok:
         return Resultado(False, "la tarea avisó de un error", datos=datos)
-    if edad > (o["cada_minutos"] + o.get("margen_minutos", 10)) * 60:
+    if edad > plazo:
         return Resultado(False, f"sin latido desde hace {_hace(edad)}", datos=datos)
     return Resultado(True, f"último latido hace {_hace(edad)}", datos=datos)
 

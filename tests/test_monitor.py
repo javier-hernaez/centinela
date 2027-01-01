@@ -235,9 +235,36 @@ class TestLatido(ConInstancia):
         self.m.latido("clave-de-la-copia", True)
         self.assertTrue(self.detalle()[0])
 
+    def test_si_no_avisa_nunca_tambien_salta(self):
+        self.assertTrue(self.detalle()[0])
+        self.almacen._db.execute("UPDATE esperas SET desde = desde - ?", (69 * 60,))
+        self.assertEqual(self.detalle(), (True, "esperando el primer latido"))
+        self.almacen._db.execute("UPDATE esperas SET desde = desde - ?", (2 * 60,))
+        self.assertEqual(self.detalle(), (False, "sin latido: no ha avisado nunca"))
+        # Un reinicio no le da otro plazo; quitarla y volver a ponerla, sí.
+        self.m = Monitor(self.rutas, self.almacen)
+        self.assertFalse(self.detalle()[0])
+        self.escribir_app("copias", 'nombre = "Copias"\n')
+        self.m.recargar()
+        self.m.ronda()
+        self.escribir_app("copias", LATIDO)
+        self.m.recargar(forzar=True)
+        self.assertTrue(self.detalle()[0])
+
+    def test_una_tarea_muerta_hace_anos_no_vuelve_a_verde(self):
+        self.m.latido("clave-de-la-copia", True)
+        self.envejecer(500 * 24 * 60)
+        self.assertFalse(self.detalle()[0])
+        self.almacen.purgar(int(time.time()))
+        self.assertEqual(self.detalle(), (False, "sin latido desde hace 500 días"))
+
     def test_la_clave_no_se_guarda_en_la_base_de_datos(self):
         self.m.latido("clave-de-la-copia", True)
-        self.assertNotIn("clave-de-la-copia", str(self.almacen._consulta("SELECT * FROM latidos")))
+        self.m.ronda()
+        for tabla in ("latidos", "esperas"):
+            filas = str(self.almacen._consulta(f"SELECT * FROM {tabla}"))
+            self.assertNotEqual(filas, "[]")
+            self.assertNotIn("clave-de-la-copia", filas)
 
 
 if __name__ == "__main__":

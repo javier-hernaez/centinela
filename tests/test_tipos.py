@@ -219,6 +219,26 @@ class TestDocker(unittest.TestCase):
         self.assertEqual((r.ok, r.detalle), (False, "worker: exited (código 1)"))
         self.assertTrue(ejecutar("docker", {"proyecto": "p", "ignorar": ["worker"]}, ctx).ok)
 
+    def test_echa_en_falta_los_servicios_sin_contenedor(self):
+        marcha = {"Status": "running"}
+        ctx = self.ctx({
+            "a1": contenedor("app", marcha, depende_de="db:service_healthy:false,migrar:service_completed_successfully:false"),
+            "w1": contenedor("worker", marcha, depende_de="app:service_started:false"),
+        })
+        r = ejecutar("docker", {"proyecto": "p"}, ctx)
+        self.assertEqual((r.ok, r.detalle), (False, "db: no existe"))
+        self.assertEqual(set(r.datos), {"app", "db", "worker"})
+        self.assertTrue(ejecutar("docker", {"proyecto": "p", "ignorar": ["db"]}, ctx).ok)
+        # del que no depende nadie hay que decirlo
+        r = ejecutar("docker", {"proyecto": "p", "ignorar": ["db"], "servicios": ["worker", "copias"]}, ctx)
+        self.assertEqual((r.ok, r.detalle), (False, "copias: no existe"))
+
+    def test_servicios_que_no_pueden_faltar_solo_con_proyecto(self):
+        for malo in ({"contenedor": "x", "servicios": ["a"]},
+                     {"proyecto": "p", "servicios": ["a"], "ignorar": ["a"]}):
+            with self.subTest(malo), self.assertRaises(ErrorValidacion):
+                TIPOS["docker"].validar_opciones(malo)
+
     def test_proyecto_sin_contenedores(self):
         r = ejecutar("docker", {"proyecto": "p"}, self.ctx({}))
         self.assertEqual((r.ok, r.detalle), (False, "no hay contenedores del proyecto"))
